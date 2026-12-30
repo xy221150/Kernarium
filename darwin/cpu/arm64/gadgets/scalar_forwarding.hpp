@@ -37,6 +37,20 @@ struct ScalarAccess final {
 	}
 };
 
+namespace same_base {
+struct Row;
+}
+
+/* One established entry belongs to at most one forwarding domain. A
+ * same-base transfer always forwards in the scalar domain, even when its
+ * payload is a vector. */
+struct ForwardingAccess final {
+	ScalarAccess access;
+	const same_base::Row *transfer{};
+	bool vector{};
+};
+
+[[nodiscard]] ForwardingAccess forwarding_access(std::span<const std::uintptr_t> words);
 [[nodiscard]] std::span<const ScalarContract> scalar_contracts() noexcept;
 [[nodiscard]] ScalarAccess scalar_access(std::span<const std::uintptr_t> words);
 

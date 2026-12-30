@@ -2744,10 +2744,11 @@ private:
 		replacement = static_cast<std::uint8_t>((selected + 1) & (ways - 1));
 
 		auto &slot = slab->slots[location.offset + selected];
-		/* Record the slot against the address space taking it, so its
-		 * retirement walks what it owns instead of the whole cache. */
+		/* A slot staying with its owner is already on its retirement
+		 * list. Recording it again on each replacement would eventually
+		 * overflow the list and force a walk of the entire cache. */
 		auto &state = current();
-		if (state.slots_complete) {
+		if (state.slots_complete && slot.owner() != state.id) {
 			if (state.slots.size() < slot_count) {
 				state.slots.push_back(static_cast<std::uint32_t>(
 					location.slab * slab_slots +

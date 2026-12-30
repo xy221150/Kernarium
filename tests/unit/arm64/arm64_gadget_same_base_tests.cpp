@@ -167,9 +167,15 @@ struct Roles final {
 		     ++row, ++rows) {
 			const std::array<std::uintptr_t, 2> entry{
 				row->established, 0};
-			const auto access = gadgets::scalar_access(entry);
+			const auto current = gadgets::forwarding_access(entry);
+			require(current.transfer == row && !current.vector);
+			const auto &access = current.access;
 			require(access.contract != nullptr);
 			require(access.contract->entries[0] == row->established);
+			const auto short_entry = gadgets::forwarding_access(
+				std::span{entry}.first(1));
+			require(short_entry.transfer == nullptr &&
+				short_entry.access.contract == nullptr);
 			const auto found = baked.find(row->established);
 			const unsigned transferred =
 				found == baked.end() ? 32U : found->second;
@@ -812,6 +818,18 @@ void check(Memory &memory, const Case &item)
 		{"directions apart", C{op(ldr_x, 1, 2, 0), op(str_x, 3, 2, 8),
 			op(ldr_x, 4, 2, 16), op(str_x, 5, 2, 24)}, {},
 			all_written, 1, 1},
+		{"LDAR X5, [X2] between ordinary loads", C{op(ldr_x, 1, 2, 8),
+			0xc8df'fc45U, op(ldr_x, 3, 2, 16)}, {}, all_written, 1, 1},
+		{"STLR W5, [X2] followed by a load of the new value",
+			C{op(ldr_w, 1, 2, 8), 0x889f'fc45U, op(ldr_w, 3, 2, 0)},
+			{}, all_written, 1, 1},
+		{"LDARB WZR, [SP] between ordinary stores",
+			C{op(str_w, 1, sp, 8), 0x08df'ffffU, op(str_w, 3, sp, 16)},
+			{}, all_written, 1, 1},
+		{.name = "STLRH W5, [X2] through a tagged base",
+		 .code = C{op(str_x, 1, 2, 8), 0x489f'fc45U, op(str_x, 3, 2, 16)},
+		 .set = {{2, tag | base_x2}}, .leaders = 1, .followers = 1,
+		 .tagged = true},
 		{"a row of moves that leaves the base", C{op(ldr_x, 1, 2, 0),
 			mov(10, 9), mov(11, 12), op(ldr_x, 3, 2, 8)}, {},
 			all_written, 1, 1},
@@ -857,6 +875,8 @@ void check(Memory &memory, const Case &item)
 		{"SWPA into the base", C{0xf8a5'80c2U}},
 		{"LDAPR into the base", C{0xf8bf'c0c2U}},
 		{"LDADDA W into the base", C{0xb8a5'00c2U}},
+		{"LDAR into the base", C{0xc8df'fcc2U}},
+		{"LDAR W into the base", C{0x88df'fcc2U}},
 		{"LDXR into the base", C{0xc85f'7cc2U}},
 		{"FMOV into the base", C{0x9e66'0002U}},
 		{"UMOV into the base", C{0x0e04'3c02U}},
@@ -906,6 +926,9 @@ void check(Memory &memory, const Case &item)
 			C{op(ldr_x, 1, 2, 0), op(ldr_x, 5, 6, 0),
 			  op(ldr_x, 3, 2, 8)}, {{6, beyond + 0x10}},
 			beyond_absent, 1, 1, Ends::fault, 1},
+		{"STLR through the base on a read-only page",
+			C{op(ldr_x, 1, 2, 8), 0xc89f'fc45U, op(ldr_x, 3, 2, 16)},
+			{}, high_read, 1, 1, Ends::fault, 1},
 		{"a page crossing between a leader and its follower",
 			C{op(ldr_x, 1, 2, 0), op(ldr_x, 5, 6, 0),
 			  op(ldr_x, 3, 2, 8)}, {{6, end - 4}}, beyond_absent, 1,

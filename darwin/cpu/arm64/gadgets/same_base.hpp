@@ -252,6 +252,10 @@ struct Access final {
 	if ((w & 0xbf00'0000U) == 0x0c00'0000U ||
 	    (w & 0xbf00'0000U) == 0x0d00'0000U) /* SIMD structures */
 		return ((w >> 23) & 1U) != 0 ? bit(rn) : 0U;
+	/* LDAR and STLR perform their own ordered access without writeback.
+	 * A load into Rt can change the base of a later ordinary transfer. */
+	if ((w & 0x3fa0'8000U) == 0x0880'8000U)
+		return (w & 0x0040'0000U) != 0U ? xzr_or(rd) : 0U;
 	/* Every other load or store: each register it names, CASP's second
 	 * register of a pair, and the base. */
 	return bit(rd) | bit(rd + 1U) | bit(rt2) | bit(rs) | bit(rs + 1U) |

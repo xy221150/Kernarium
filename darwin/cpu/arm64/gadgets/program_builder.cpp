@@ -15,7 +15,6 @@
 #include <optional>
 #include <span>
 #include <utility>
-#include <vector>
 
 /* Builder::build() below calls one of these five per guest instruction it
  * translates, and each of them calls on into the gadget selection tables.
@@ -840,31 +839,6 @@ namespace same_base_pass {
 
 using same_base::Row;
 
-/* The row whose established entry is `established`, or null. Never
- * destroyed, as the scalar contract index is: carriers translate with it until
- * their process ends. */
-[[nodiscard]] const Row *find(std::uintptr_t established)
-{
-	[[clang::no_destroy]] static const auto sorted = [] {
-		std::vector<const Row *> rows;
-		for (const Row *row = same_base::uml_arm64_gadget_same_base_rows;
-		     row != same_base::uml_arm64_gadget_same_base_rows_end;
-		     ++row)
-			rows.push_back(row);
-		std::sort(rows.begin(), rows.end(),
-			[](const Row *a, const Row *b) {
-				return a->established < b->established;
-			});
-		return rows;
-	}();
-	const auto found = std::lower_bound(sorted.begin(), sorted.end(),
-		established, [](const Row *row, std::uintptr_t key) {
-			return row->established < key;
-		});
-	return found != sorted.end() && (*found)->established == established ?
-		*found : nullptr;
-}
-
 /* The latest transfer through each base in each direction, which a later
  * one may follow while no other chain has written x25 since it: `writer` is
  * the ordinal of the latest follower. */
@@ -1135,22 +1109,21 @@ BuildResult Builder::build(
 		}
 		if (afp && words.size() > emitted_start)
 			words[emitted_start] = afp_twin(words[emitted_start]);
-		const auto current_vector = decoded == DecodeResult::decoded &&
+		// The selected entry owns the forwarding domain and the optional
+		// same-base row. Look it up before substituting a forwarded entry.
+		const auto current = decoded == DecodeResult::decoded &&
 			compiled == compiled_before ?
-			vector_access(std::span{words.data(), words.size()}.subspan(emitted_start)) : ScalarAccess{};
-		const auto vector_mask = current_vector.source_mask(previous_vector);
-		previous_vector = current_vector.destination;
-		// The selected assembly entry owns its access description. Do not
-		// infer it again from opcode bits: aliases and fused groups differ.
-		const auto current_scalar = decoded == DecodeResult::decoded &&
-			compiled == compiled_before ?
-			scalar_access(std::span{words.data(), words.size()}.subspan(emitted_start)) : ScalarAccess{};
-		const auto source_mask = current_scalar.source_mask(previous_scalar);
-		if (source_mask != 0 && options.scalar_forwarding)
-			words[emitted_start] = current_scalar.contract->entries[source_mask];
-		previous_scalar = current_scalar.destination;
-		if (vector_mask != 0 && options.vector_forwarding)
-			words[emitted_start] = current_vector.contract->entries[vector_mask];
+			forwarding_access(std::span{words.data(), words.size()}.subspan(emitted_start)) :
+			ForwardingAccess{};
+		const auto &access = current.access;
+		const bool forward = current.vector ? options.vector_forwarding :
+			options.scalar_forwarding;
+		const auto mask = forward ? access.source_mask(
+			current.vector ? previous_vector : previous_scalar) : 0U;
+		if (mask != 0)
+			words[emitted_start] = access.contract->entries[mask];
+		previous_scalar = current.vector ? scalar_no_register : access.destination;
+		previous_vector = current.vector ? access.destination : scalar_no_register;
 		if (streaming && words.size() > emitted_start &&
 		    !select_streaming_entries(std::span{words.data(),
 			    words.size()}.subspan(emitted_start))) [[unlikely]] {
@@ -1169,28 +1142,23 @@ BuildResult Builder::build(
 		 * without dispatching its word. */
 		if (same_base) {
 			bool handled = false;
-			const auto mask = options.scalar_forwarding ? source_mask : 0U;
-			if (current_scalar.contract != nullptr &&
-			    words.size() == emitted_start + 2U && mask < 4U &&
-			    words[emitted_start] ==
-				    current_scalar.contract->entries[mask] &&
+			const auto *row = current.transfer;
+			if (row != nullptr && mask < 4U &&
+			    words.size() == emitted_start + 2U &&
 			    !prologue::is_element(instruction) &&
 			    !epilogue::is_element(instruction)) {
-				const auto *row = same_base_pass::find(
-					current_scalar.contract->entries[0]);
-				const auto access = same_base::scope_access(instruction);
-				if (row != nullptr && access &&
-				    access->family == row->family()) {
+				const auto transfer = same_base::scope_access(instruction);
+				if (transfer && transfer->family == row->family()) {
 #if UML_GADGET_EXECUTION_HISTOGRAM
 					if (const auto led = same_base_state.transfer(
 						    words, emitted_start, *row, mask,
-						    *access, previous_gadget))
+						    *transfer, previous_gadget))
 						previous_gadget = same_base_pass::recount(
 							words, *led, emitted_start,
 							previous_gadget);
 #else
 					(void)same_base_state.transfer(words,
-						emitted_start, *row, mask, *access,
+						emitted_start, *row, mask, *transfer,
 						nullptr);
 #endif
 					handled = true;

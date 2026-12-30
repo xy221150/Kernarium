@@ -133,12 +133,12 @@ enum class Shape { sparse, duplicate, overflow };
 
 void retire_slot_list(Shape shape)
 {
-	// Same-generation replacements repeat slot indices. The duplicate
-	// fixture stops below the stress variant's 1024-entry list limit.
+	// Replacing a slot in the same generation should keep the list short
+	// even when the number of translations exceeds the slot count.
 	constexpr std::size_t stress_slots = 1024;
 	const bool overflow = shape == Shape::overflow;
 	const bool sparse = shape == Shape::sparse;
-	const auto count = sparse ? 2U : overflow ? 1536U : 900U;
+	const auto count = sparse ? 2U : 1536U;
 	const auto keeper_count = sparse ? 1U : 16U;
 	const auto pages = pages_for(count * 8);
 	JitBacking backing{pages};
@@ -151,6 +151,24 @@ void retire_slot_list(Shape shape)
 	run_blocks(*keeper, first_generation, 0, keeper_count);
 	const auto keeper_bytes = stress::open_space_bytes(first_generation).held;
 	require(keeper_bytes != 0 && keeper_bytes % keeper_count == 0);
+	if (!sparse) {
+		// A changed block vacates its slot before installing the new
+		// translation. Refilling that hole really does repeat an index.
+		const auto offset = keeper_count * 8;
+		const auto rewrites = overflow ? stress_slots : 1U;
+		for (std::size_t i = 0; i < rewrites; ++i) {
+			backing.put32(offset, move_immediate(0, i + count));
+			require(darwin_uml_static_vm_invalidate_code_generation(
+				first_generation, code_base + offset, 4) == 0);
+			require(run_to_system_call(retiring->executor, retiring->memory,
+				first_generation, retiring->cpu, code_base + offset) == 2);
+			require(retiring->cpu.registers[0] == i + count);
+		}
+		backing.put32(offset, move_immediate(0, keeper_count));
+		require(darwin_uml_static_vm_invalidate_code_generation(
+			first_generation, code_base + offset, 4) == 0);
+		run_blocks(*retiring, first_generation, keeper_count, keeper_count + 1);
+	}
 	const auto pushes = stress::limbo_pushes();
 	run_blocks(*retiring, first_generation, sparse ? 1 : 0, count);
 	require((stress::limbo_pushes() > pushes) == !sparse,
