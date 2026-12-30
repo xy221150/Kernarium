@@ -838,6 +838,51 @@ void a_unit_in_a_later_slab_exits_through_its_own_thunk() {
     require(thunks.size() >= 3);
 }
 
+/* A refused fixup on the first unit of a slab must not claim that slab.
+ * A final slab shorter than the others still ends at the arena's limit. */
+void a_refusal_leaves_the_last_partial_slab_for_the_next_unit() {
+    constexpr std::size_t slab = 48 * 1024;
+    constexpr std::size_t tail = 16 * 1024;
+    std::array<std::uint32_t, 4> thunk{nop};
+    ExecutableArena arena{slab + tail};
+    require(arena.valid());
+    arena.enable_slabs(thunk, slab);
+    const std::vector<std::uint32_t> first((slab - sizeof(thunk)) / 4, nop);
+    require(arena.store(first) != nullptr);
+
+    const auto at = arena.placement(4);
+    require(at && at.thunk == static_cast<const std::byte*>(arena.base()) + slab);
+    std::array<std::uint32_t, 1> branch{0x3600'0000U}; // TBZ
+    v2::FixupTable fixups;
+    require(
+        fixups.add({.word = 0, .kind = v2::FixupKind::test14, .external = true, .target = slab}));
+    require(v2::install(arena, branch, fixups).status == v2::InstallStatus::out_of_reach);
+    require(arena.placement(4).code == at.code);
+
+    thunk[0] = 0xd65f'03c0U; // RET
+    fixups.retarget(0, 0);
+    const auto installed = v2::install(arena, branch, fixups);
+    require(installed.status == v2::InstallStatus::installed && installed.code == at.code);
+    require(std::memcmp(at.thunk, thunk.data(), sizeof(thunk)) == 0);
+    const auto next = arena.placement(4);
+    require(next && next.thunk == at.thunk);
+    std::vector<std::uint32_t> oversize(tail / 4, nop);
+    oversize[0] = 0x3600'0000U;
+    require(v2::install(arena, oversize, fixups).status == v2::InstallStatus::arena_full);
+    require(oversize[0] == 0x3600'0000U && arena.placement(4).code == next.code);
+}
+
+/* A thunk with no room in its own slab cannot borrow the next slab's code. */
+void a_thunk_larger_than_a_slab_refuses_placement() {
+    const std::array<std::uint32_t, 5> thunk{nop};
+    ExecutableArena arena{64 * 1024};
+    require(arena.valid());
+    arena.enable_slabs(thunk, 16);
+    std::array<std::uint32_t, 1> words{nop};
+    require(!arena.placement(sizeof(words)));
+    require(v2::install(arena, words, {}).status == v2::InstallStatus::arena_full);
+}
+
 /* A unit whose own displacement does not reach is refused, and the arena is
  * as it was; so is any unit where the arena has no thunk copies. */
 void a_unit_that_does_not_reach_is_refused_and_stores_nothing() {
@@ -1441,6 +1486,62 @@ void install_numbers_the_stubs_from_the_base_it_is_given() {
     require(fixture.arena.placement(16).code == before.code);
     require(v2::install(fixture.arena, unit, v2::unnumbered_site - 3U).status ==
         v2::InstallStatus::installed);
+}
+
+/* Run the real miss path through every high half, including a pair of
+ * consecutive sites that land on opposite sides of the 16-bit boundary. */
+void short_stubs_keep_their_whole_number_across_reinstallation() {
+    Fixture fixture;
+    fixture.context.entries.refill = &numbering_refill;
+    constexpr auto limit = UML_V2_SITE_BANKS << 16U;
+    constexpr std::uint64_t page = 0x6000'0000'1000ULL;
+    constexpr auto key = page >> DARWIN_UML_GUEST_PAGE_SHIFT;
+    alignas(4096) std::array<std::byte, 4096> data{};
+    auto& entry = fixture.tlb->entries[key & (uml::memory::tlb_entry_count - 1)];
+    UnitBuilder unit;
+    const auto build = [&](std::size_t bound) {
+        unit.reset(unit_pc, 2, false, v2::UnitMode::linked, bound);
+        lower_access(unit, 0xf9400025, 0); // ldr x5, [x1]
+        lower_access(unit, 0xf9400046, 1); // ldr x6, [x2]
+        unit.exit(ExitKind::end, 1);
+        unit.finish();
+        require(unit.ok() && unit.sites().size() == 2);
+    };
+    const auto check = [&](const void* code, bool second, std::uint32_t number) {
+        entry.read_page = second ? key : uml::memory::tlb_empty_key;
+        entry.read_data_minus_address = reinterpret_cast<std::uintptr_t>(data.data()) - page;
+        CpuState cpu = distinct_state();
+        cpu.pc = unit_pc;
+        cpu.registers[1] = page;
+        cpu.registers[2] = page + 4096;
+        refill_seen = {};
+        require(fixture.run(code, cpu).event == Event::fatal);
+        require(refill_seen.calls == 1 && refill_seen.stub == number);
+        require(refill_seen.address == page + (second ? 4096U : 0U));
+    };
+    build(limit);
+    const auto full = unit.here();
+    const auto regular = v2::install(fixture.arena, unit, limit);
+    require(regular.status == v2::InstallStatus::installed);
+    check(regular.code, true, limit + 1U);
+    build(limit - UnitBuilder::maximum_sites);
+    require(unit.here() + 2 == full);
+    const auto unnumbered = v2::install(fixture.arena, unit.words(), unit.fixups());
+    require(unnumbered.status == v2::InstallStatus::installed);
+    check(unnumbered.code, false, v2::unnumbered_site);
+    const auto run = [&](std::uint32_t base) {
+        const auto installed = v2::install(fixture.arena, unit, base);
+        require(installed.status == v2::InstallStatus::installed);
+        check(installed.code, false, base);
+        check(installed.code, true, base + 1U);
+    };
+    for (unsigned bank = 1; bank < UML_V2_SITE_BANKS; ++bank)
+        run((bank << 16U) - 1U);
+    run(limit - 2U);
+    const auto before = fixture.arena.placement(16);
+    require(v2::install(fixture.arena, unit, limit - 1U).status == v2::InstallStatus::out_of_reach);
+    require(fixture.arena.placement(16).code == before.code);
+    run(0);
 }
 
 /* A stub whose number no record has takes the fatal exit: it never resumes at
@@ -2569,6 +2670,83 @@ void a_mops_bridge_restores_fp_and_respects_the_link_budget() {
     require(data == expected);
 }
 
+/* A tagged copy can run backwards even when its two tags would order the
+ * pointers the other way around. The writeback keeps both original tags. */
+void mops_probes_untagged_pages_but_writes_back_tagged_operands() {
+    constexpr std::uint64_t page = 0x6000'0000'1000ULL;
+    constexpr std::uint64_t from = 0xfe00'0000'0000'0000ULL | page;
+    constexpr std::uint64_t to = 0x1200'0000'0000'0000ULL | (page + 8);
+    constexpr auto key = page >> DARWIN_UML_GUEST_PAGE_SHIFT;
+    const std::atomic<arm64::JitStoreState> publication{arm64::JitStoreState::direct};
+    for (const bool fill : {false, true}) {
+        Fixture fixture;
+        fixture.context.store_state = &publication;
+        alignas(4096) std::array<std::byte, 4096> data{};
+        const auto delta = reinterpret_cast<std::uintptr_t>(data.data()) - page;
+        auto& entry = fixture.tlb->entries[key & (uml::memory::tlb_entry_count - 1)];
+        const auto first = (fill ? 0x19c0'0400U : 0x1d00'0400U) | (19U << 16) | (30U << 5) | 18U;
+        const unsigned shift = fill ? 14 : 22;
+        const std::array words{first, first | (1U << shift), first | (2U << shift)};
+        UnitBuilder unit{unit_pc, words.size(), true};
+        v2::lower_unit(unit, words);
+        const auto linked = install_unit(fixture, unit);
+        record_sites(fixture.context, unit, linked.code);
+        mops_terminal.original = fixture.context.entries.terminal;
+        fixture.context.entries.terminal = &observe_mops_terminal;
+        mops_refill.original = fixture.context.entries.refill;
+        fixture.context.entries.refill = &observe_mops_refill;
+
+        /* The same slot can cache another page that differs only at
+         * address bit 48. TBI must preserve all of bits 55:12. */
+        constexpr auto other = key ^ (1ULL << (48 - DARWIN_UML_GUEST_PAGE_SHIFT));
+        struct Probe {
+            v2::MopsAdmission reason;
+            std::uint64_t wrong_key = uml::memory::tlb_empty_key;
+        };
+        for (const auto [reason, wrong_key] : {Probe{v2::MopsAdmission::source_miss},
+                 Probe{v2::MopsAdmission::destination_miss},
+                 Probe{v2::MopsAdmission::source_miss, other},
+                 Probe{v2::MopsAdmission::destination_miss, other},
+                 Probe{v2::MopsAdmission::crossing}, Probe{v2::MopsAdmission::resume}}) {
+            const bool missing_read = reason == v2::MopsAdmission::source_miss;
+            const bool missing_write = reason == v2::MopsAdmission::destination_miss;
+            const bool crossing = reason == v2::MopsAdmission::crossing;
+            entry = {missing_read ? wrong_key : key, delta, missing_write ? wrong_key : key, delta};
+            for (unsigned i = 0; i < data.size(); ++i)
+                data[i] = static_cast<std::byte>(i);
+            auto expected = data;
+            auto cpu = distinct_state();
+            cpu.tbi_enabled = true;
+            cpu.pc = unit_pc;
+            cpu.registers[18] = crossing ? to + 4080 : to;
+            cpu.registers[19] = fill ? from + 0xa5 : from;
+            cpu.registers[30] = 128;
+            const auto initial = cpu;
+            mops_terminal.calls = 0;
+            mops_refill.calls = 0;
+            const auto step = fixture.run(linked.code, cpu, 3);
+            if ((missing_read && !fill) || missing_write || crossing) {
+                require(mops_terminal.calls == 1 && mops_refill.calls == 0);
+                require(mops_terminal.reason == reason);
+                require(mops_terminal.registers == initial.registers && mops_terminal.sp == initial.sp);
+                require(step.event == Event::memory_fault && step.retired == 2);
+                continue;
+            }
+            require(mops_terminal.calls == 0 && mops_refill.calls == 1);
+            require(step.event == Event::continued && step.retired == 3);
+            require(cpu.pc == unit_pc + 12 && cpu.sp == initial.sp && cpu.registers[30] == 0);
+            require(cpu.registers[19] == initial.registers[19]);
+            require(cpu.registers[18] == (fill ? to + 128 : to));
+            require(cpu.nzcv == (fill ? 0x2000'0000U : 0xa000'0000U));
+            if (fill)
+                std::fill_n(expected.begin() + 8, 128, std::byte{0xa5});
+            else
+                std::memmove(expected.data() + 8, expected.data(), 128);
+            require(data == expected);
+        }
+    }
+}
+
 /* The guest page of the one-address row below and the word, in each of its two
  * host pages, that the run's address is. */
 constexpr std::uint64_t one_address_guest_page = 0x6000'0000'1000ULL;
@@ -3038,6 +3216,72 @@ void straddle_fill_tlb(uml::memory::Tlb& tlb, StraddleTlb pages) {
     };
     set(straddle_page, pages.low);
     set(straddle_end, pages.high);
+}
+
+/* Two short stubs straddle a bank boundary. The MOPS guard keeps its
+ * full number and each member of the run keeps its own return address. */
+void short_stubs_reinstall_beside_mops_and_straddle_probes() {
+    constexpr auto prologue = 0x1900'0400U | (19U << 16) | (30U << 5) | 18U;
+    constexpr std::array words{0xf940'0045U, // ldr x5, [x2]
+        0xf940'0023U, // ldr x3, [x1]
+        0xf940'1024U, // ldr x4, [x1, #32]
+        prologue, prologue | (1U << 22), prologue | (2U << 22)};
+    constexpr auto first = 0xffffU;
+    UnitBuilder unit;
+    unit.reset(unit_pc, words.size(), false, v2::UnitMode::linked, first);
+    v2::lower_unit(unit, words);
+    const auto sites = unit.sites();
+    require(unit.ok() && sites.size() == 5 && sites[1].run &&
+        sites[2].helper == v2::Helper::mops_resumable && sites[3].call && sites[4].call);
+    const auto end = unit.here();
+    const auto fixups = unit.fixups().size();
+    unit.finish();
+    require(unit.ok() && unit.here() == end && unit.fixups().size() == fixups &&
+        unit.sites().size() == sites.size());
+
+    ExecutableArena arena{64 * 1024};
+    require(arena.valid());
+    v2::use_slabs(arena);
+    auto tlb = std::make_unique<uml::memory::Tlb>();
+    v2::RuntimeContext context{first + sites.size()};
+    context.sites.set_base(arena.base());
+    context.entries.refill = &numbering_refill;
+    for (const auto base : {first, 0U}) {
+        context.sites.clear();
+        require(context.sites.reserve_more(base + sites.size()));
+        for (unsigned i = 0; i < base; ++i)
+            context.sites.add({});
+        const auto installed = v2::install(arena, unit, base);
+        require(installed.status == v2::InstallStatus::installed &&
+            v2::register_sites(context.sites, unit, installed.code, base));
+        /* Feed each kind of site to the same recording refill. A zero
+         * count reaches the MOPS bridge without needing another page. */
+        const auto check = [&](unsigned index, StraddleTlb pages, std::uint64_t single,
+                               std::uint64_t run) {
+            straddle_fill_tlb(*tlb, pages);
+            CpuState cpu{};
+            cpu.pc = unit_pc;
+            cpu.registers[2] = single;
+            cpu.registers[1] = run;
+            refill_seen = {};
+            const auto result =
+                unpack(v2::enter(cpu, *tlb, context, installed.code, words.size(), false));
+            require(result.event == Event::fatal && refill_seen.calls == 1);
+            require(v2::refill_site(context, refill_seen.stub) == context.sites.find(base + index));
+            if (index < 2)
+                require(refill_seen.stub == base + index);
+            else {
+                const auto bit = sites[index].call ? UML_V2_CALL_SITE_BIT : UML_V2_MOPS_SITE_BIT;
+                require((refill_seen.stub >> bit) == 1);
+            }
+        };
+        constexpr auto crossing = straddle_end - 8;
+        check(0, {TlbHalf::none, TlbHalf::none}, straddle_page, straddle_page);
+        check(1, {TlbHalf::read, TlbHalf::none}, straddle_page, straddle_end);
+        check(3, {TlbHalf::none, TlbHalf::read}, straddle_end, crossing);
+        check(4, {TlbHalf::read, TlbHalf::none}, straddle_page, crossing);
+        check(2, {TlbHalf::read, TlbHalf::read}, straddle_page, crossing);
+    }
 }
 
 /* What a straddling run's two members meet: a TLB that holds both pages (in
@@ -3920,6 +4164,8 @@ int main(int argc, char** argv) {
     ROW(a_host_unwinder_walks_through_a_unit_by_its_frame_record);
     ROW(a_signal_inside_a_unit_sees_the_frame_record);
     ROW(a_unit_in_a_later_slab_exits_through_its_own_thunk);
+    ROW(a_refusal_leaves_the_last_partial_slab_for_the_next_unit);
+    ROW(a_thunk_larger_than_a_slab_refuses_placement);
     ROW(a_site_of_the_first_slab_works_after_a_later_slab_is_filled);
     ROW(a_unit_the_records_cannot_name_is_not_registered);
     ROW(a_unit_that_does_not_reach_is_refused_and_stores_nothing);
@@ -3928,6 +4174,8 @@ int main(int argc, char** argv) {
     ROW(streaming_pair_refill_restores_the_bridge_and_caller);
     ROW(the_bridge_spills_the_vectors_only_for_a_unit_that_holds_them);
     ROW(install_numbers_the_stubs_from_the_base_it_is_given);
+    ROW(short_stubs_keep_their_whole_number_across_reinstallation);
+    ROW(short_stubs_reinstall_beside_mops_and_straddle_probes);
     ROW(a_stub_that_no_record_numbers_takes_the_fatal_exit);
     ROW(a_site_table_refuses_what_would_pass_its_capacity);
     ROW(a_site_table_finds_the_member_that_returned_to_a_word);
@@ -3942,6 +4190,7 @@ int main(int argc, char** argv) {
     ROW(a_misaligned_sp_leaves_through_the_check_when_the_page_is_cached);
     ROW(a_step_through_a_memory_unit_retires_what_it_runs);
     ROW(a_mops_bridge_restores_fp_and_respects_the_link_budget);
+    ROW(mops_probes_untagged_pages_but_writes_back_tagged_operands);
     ROW(an_exclusive_run_whose_tlb_halves_differ_leaves_by_its_mismatch_exit);
     ROW(the_one_address_run_is_run_again_for_a_lost_store_and_nothing_else);
     ROW(a_one_instruction_unit_in_another_arena_refills_from_its_own_record);

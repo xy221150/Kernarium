@@ -274,6 +274,16 @@ Lv2_exit:
 	orr	x0, x0, x27
 	V2_LEAVE
 
+	/* A short stub gives x28 its low half and selects the high half
+	 * by branching here. Bank zero goes straight to Lv2_mem_slow. */
+Lv2_site_banks:
+	.set	Lv2_bank, 1
+	.rept	UML_V2_SITE_BANKS - 1
+	movk	x28, #Lv2_bank, lsl #16
+	b	Lv2_mem_slow
+	.set	Lv2_bank, Lv2_bank + 1
+	.endr
+
 /*
  * The memory slow path (see the top of this file). The bridge's save area is
  * UML_V2_BRIDGE_BYTES below the frame; x29 is the frame (a unit never writes
@@ -559,17 +569,25 @@ Lv2_mem_terminal_site:
 
 	.macro V2_MOPS_SPAN address
 	lsr	x27, \address, #56
-	cbnz	x27, Lv2_mops_tagged
+	cbz	x27, 9f
+	ldr	x27, [sp, #UML_V2_SLOT_CPU]
+	ldrb	w27, [x27, #UML_GADGET_CPU_TBI_ENABLED]
+	cbz	w27, Lv2_mops_tagged
+9:
 	and	x27, \address, #(DARWIN_UML_GUEST_PAGE_SIZE - 1)
 	add	x27, x27, x26
 	tbnz	x27, #DARWIN_UML_GUEST_PAGE_SHIFT, Lv2_mops_crossing
 	.endm
 
 	.macro V2_MOPS_PROBE address, half, miss
+	/* Keep the tags in the operands for the epilogue and writeback.
+	 * SPAN proved that any nonzero tag can be ignored. Compare every
+	 * bit of the cached permission key, including the empty sentinel. */
+	ubfx	x26, \address, #DARWIN_UML_GUEST_PAGE_SHIFT, #(56 - DARWIN_UML_GUEST_PAGE_SHIFT)
 	ubfx	x27, \address, #DARWIN_UML_GUEST_PAGE_SHIFT, #UML_V2_TLB_INDEX_BITS
 	add	x27, x25, x27, lsl #5
 	ldr	x27, [x27, #\half]
-	cmp	x27, \address, lsr #DARWIN_UML_GUEST_PAGE_SHIFT
+	cmp	x27, x26
 	b.ne	\miss
 	.endm
 
@@ -592,7 +610,10 @@ Lv2_mops_count:
 	cmp	x26, #(DARWIN_UML_GUEST_PAGE_SIZE - 1)
 	b.hi	Lv2_mops_oversize
 1:
-	str	x23, [sp, #UML_V2_SLOT_SPILL]
+	/* Save the original length beside guest SP so x26 can probe both
+	 * pages. A resumed triple reloads ITAB from the context at link;
+	 * a terminal exit leaves the dispatch. */
+	stp	x23, x28, [sp, #UML_V2_SLOT_SPILL]
 	V2_MOPS_OPERAND 0, Lv2_mops_read_dest
 Lv2_mops_dest:
 	mov	x23, x28
@@ -610,8 +631,7 @@ Lv2_mops_source:
 1:
 	V2_MOPS_PROBE x23, 16, Lv2_mops_write_miss
 Lv2_mops_marshal:
-	ldr	x27, [sp, #UML_V2_SLOT_SPILL]
-	add	x26, x26, #1
+	ldp	x27, x26, [sp, #UML_V2_SLOT_SPILL]
 	str	x26, [sp, #UML_V2_SLOT_SPILL]
 	mov	x26, x28
 	ldr	x28, [sp, #UML_V2_SLOT_SITE]
@@ -769,6 +789,7 @@ _uml_arm64_jit_v2_thunk_layout:
 	.long	Lv2_exit_link - _uml_arm64_jit_v2_thunk
 	.long	Lv2_exit_indirect - _uml_arm64_jit_v2_thunk
 	.long	Lv2_mops_guard - _uml_arm64_jit_v2_thunk
+	.long	Lv2_site_banks - _uml_arm64_jit_v2_thunk
 	.long	Lv2_straddle_read_1 - _uml_arm64_jit_v2_thunk
 	.long	Lv2_straddle_read_2 - _uml_arm64_jit_v2_thunk
 	.long	Lv2_straddle_read_4 - _uml_arm64_jit_v2_thunk

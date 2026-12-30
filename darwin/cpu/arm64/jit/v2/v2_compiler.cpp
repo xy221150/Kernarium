@@ -61,7 +61,7 @@ using ::uml::cpu::HostCapabilities;
                     form->slow = Helper::sme_memory;
                     return Decoded{Kind::streaming_fp_memory, {}, *form};
                 }
-                return Decoded{Kind::sme_terminal, {}, {.load = fp->load}};
+                return Decoded{Kind::sme_terminal, {}, MemoryForm{.load = fp->load}};
             }
             return Decoded{Kind::illegal, {}};
         }
@@ -82,7 +82,7 @@ using ::uml::cpu::HostCapabilities;
             if (const auto spill = detail::sm0_spill_access(word)) {
                 const auto access = spill->predicate ? 0x7900'0000U : 0x3d80'0000U;
                 return Decoded{Kind::sm0_spill, {},
-                    {
+                    MemoryForm{
                         .load = !spill->store,
                         .vector = !spill->predicate,
                         .slow = Helper::sm0_spill,
@@ -103,11 +103,11 @@ using ::uml::cpu::HostCapabilities;
         if (row->form == forms::rdsvl || row->form == forms::addsvl || row->form == forms::addspl) {
             const auto kind =
                 row->form == forms::rdsvl ? SystemForm::Kind::svl_read : SystemForm::Kind::svl_add;
-            return Decoded{Kind::system, {}, {}, {}, {kind, static_cast<std::uint8_t>(word & 31U)}};
+            return Decoded{Kind::system, {}, SystemForm{kind, static_cast<std::uint8_t>(word & 31U)}};
         }
         if (jit::implements_sme_form(row->form))
             return Decoded{Kind::sme_terminal, {},
-                {
+                MemoryForm{
                     .load = row->form != forms::str_za && row->form != forms::str_zt0,
                 }};
         if (!streaming)
@@ -116,12 +116,12 @@ using ::uml::cpu::HostCapabilities;
             const auto* memory = detail::sme_encoding_memory_of(*row);
             if (memory->shape == detail::SmeMemoryShape::prefetch)
                 return Decoded{Kind::hint, {}};
-            return Decoded{.kind = Kind::streaming_memory, .shape = {}, .sme_row = row};
+            return Decoded{Kind::streaming_memory, {}, row};
         }
         if (row->form == forms::movprfx || row->form == forms::movprfx_predicated)
-            return Decoded{.kind = Kind::streaming_movprfx, .shape = {}, .sme_row = row};
+            return Decoded{Kind::streaming_movprfx, {}, row};
         if (jit::plan_sme_row(*row, word))
-            return Decoded{.kind = Kind::streaming_data, .shape = {}, .sme_row = row};
+            return Decoded{Kind::streaming_data, {}, row};
         return std::nullopt;
     }
     /* ADR, ADRP. */
@@ -254,7 +254,7 @@ using ::uml::cpu::HostCapabilities;
         const Shape shape{.rd = z, .rn = z, .rm = two_sources ? z : Role::none};
         if (host.cssc)
             return data_processing(shape);
-        return Decoded{Kind::cssc, shape, {}, {}, {}, *form};
+        return Decoded{Kind::cssc, shape, *form};
     }
     /* RBIT, REV16, REV32, REV, CLZ, CLS. */
     if ((word & 0x7fff'8000U) == 0x5ac0'0000U) {
@@ -278,12 +278,9 @@ using ::uml::cpu::HostCapabilities;
     /* Disabled-key branches share the plain branch exits. */
     const auto plain = detail::plain_pauth_branch(word);
     if (plain != word)
-        return Decoded{
-            .kind = (plain & 0xffff'fc1fU) == 0xd63f'0000U ? Kind::branch_register_link
+        return Decoded{(plain & 0xffff'fc1fU) == 0xd63f'0000U ? Kind::branch_register_link
                                                            : Kind::branch_register,
-            .shape = {.rn = z},
-            .equivalent = plain,
-        };
+            {.rn = z}, nullptr, plain};
     /* BR, RET; BLR. */
     if ((word & 0xffff'fc1fU) == 0xd61f'0000U || (word & 0xffff'fc1fU) == 0xd65f'0000U)
         return Decoded{Kind::branch_register, {.rn = z}};
@@ -318,13 +315,13 @@ using ::uml::cpu::HostCapabilities;
         return Decoded{Kind::exclusive, {}};
     /* Barriers and the system registers v2 lowers. */
     if (const auto form = decode_system(word, sme_mode))
-        return Decoded{form->ends_unit() ? Kind::system_end : Kind::system, {}, {}, {}, *form};
+        return Decoded{form->ends_unit() ? Kind::system_end : Kind::system, {}, *form};
     /* Integer loads and stores. */
     if (const auto form = decode_memory(word))
         return Decoded{Kind::memory, {}, *form};
     /* Floating-point and Advanced SIMD data processing. */
     if (const auto form = decode_fp(word, host))
-        return Decoded{Kind::fp_data, {}, {}, *form};
+        return Decoded{Kind::fp_data, {}, *form};
     return std::nullopt;
 }
 
@@ -424,18 +421,23 @@ void lower_data_processing(UnitBuilder& unit, std::uint32_t word, const Shape& s
     const unsigned ra = (word >> 10) & 31U;
     const unsigned rm = (word >> 16) & 31U;
     const auto host_rd = registers.destination(shape.rd, rd, shape.rd_read);
-    /* MOV aliases ORR with XZR or ADD #0 with SP. A frame load or store
-     * can do the copy itself. W copies still have to clear the upper half. */
-    if ((word & 0xffe0'ffe0U) == 0xaa00'03e0U || (word & 0xffff'fc00U) == 0x9100'0000U) {
+    /* MOV aliases ORR with ZR or ADD #0 with SP. Loading just the low
+     * word of a frame slot also zero-extends a W copy. A store must
+     * always write the whole slot, including for a W self-copy. */
+    if ((word & 0x7fe0'ffe0U) == 0x2a00'03e0U || (word & 0x7fff'fc00U) == 0x1100'0000U) {
         const auto source = shape.rd == Role::stack ? rn : rm;
-        if (rd == source || host_rd == host_zero)
+        if (host_rd == host_zero || (wide(word) && rd == source))
             return;
-        if (is_virtual(rd)) {
-            unit.store_guest(registers.source(shape.rd, source), rd);
+        if (is_virtual(source)) {
+            if (wide(word))
+                unit.load_guest(host_rd, source);
+            else
+                unit.emit(encode::load_w(host_rd, 31, guest_slot(source)));
+            registers.store(shape.rd, rd, host_rd);
             return;
         }
-        if (is_virtual(source)) {
-            unit.load_guest(host_rd, source);
+        if (is_virtual(rd) && (wide(word) || (source == 31U && shape.rd == Role::zero))) {
+            unit.store_guest(registers.source(shape.rd, source), rd);
             return;
         }
     }
@@ -637,14 +639,17 @@ void lower_streaming_memory(UnitBuilder& unit, std::uint32_t word, const detail:
         unit.note_store(index);
 }
 
-/* Hints are NOPs except for YIELD, DGH, CSDB and CLRBHB, which run as
- * host instructions. A prefetch (decode) is a NOP, whatever bits 11:5 of its
- * word are: only a word of the HINT space has an immediate. */
+/* The unit charge retires even a HINT with no host word. YIELD, DGH,
+ * CSDB and CLRBHB still run natively. Other encodings lowered here
+ * (including prefetches) have no hint immediate and keep their NOP. */
 void lower_hint(UnitBuilder& unit, std::uint32_t word) noexcept {
+    if ((word & 0xffff'f01fU) != 0xd503'201fU) {
+        unit.emit(encode::nop);
+        return;
+    }
     const unsigned immediate = (word >> 5) & 0x7fU;
-    const bool native = (word & 0xffff'f01fU) == 0xd503'201fU &&
-        (immediate == 1U || immediate == 6U || immediate == 20U || immediate == 22U);
-    unit.emit(native ? word : encode::nop);
+    if (immediate == 1U || immediate == 6U || immediate == 20U || immediate == 22U)
+        unit.emit(word);
 }
 
 void lower_pacga(UnitBuilder& unit, std::uint32_t word) noexcept {
@@ -707,13 +712,14 @@ void lower_xpac(UnitBuilder& unit, std::uint32_t word) noexcept {
         unit.store_guest(target, rd);
 }
 
-void lower_pc_relative(UnitBuilder& unit, std::uint32_t word, std::uint64_t pc) noexcept {
+void lower_pc_relative(
+    UnitBuilder& unit, std::uint32_t word, std::uint64_t pc, unsigned page_offset) noexcept {
     const unsigned rd = word & 31U;
     /* The unit's PC is its key, so the address is a constant. */
     const auto immediate =
         detail::sign_extend(((word >> 5) & 0x7ffffU) << 2 | ((word >> 29) & 3U), 21);
     const std::uint64_t value = (word & 0x8000'0000U) != 0
-        ? (pc & ~std::uint64_t{0xfff}) + static_cast<std::uint64_t>(immediate * 4096)
+        ? (pc & ~std::uint64_t{0xfff}) + static_cast<std::uint64_t>(immediate * 4096) + page_offset
         : pc + static_cast<std::uint64_t>(immediate);
     if (rd == 31U)
         return;
@@ -743,9 +749,7 @@ void lower_branch(
     case Kind::branch_link: {
         const auto target =
             pc + static_cast<std::uint64_t>(detail::sign_extend(word & 0x03ff'ffffU, 26) * 4);
-        if (decoded.kind == Kind::branch_link)
-            unit.load_constant(30, pc + 4U);
-        unit.link_exit(ExitKind::end, index, target);
+        unit.link_exit(ExitKind::end, index, target, decoded.kind == Kind::branch_link);
         return;
     }
     case Kind::branch_conditional:
@@ -872,17 +876,19 @@ void lower_conditional(UnitBuilder& unit, std::uint32_t word, const Decoded& dec
     unit.conditional_exit(native, kind, index, target);
 }
 
-/* Whether the instruction writes the guest's SP, which ends what an earlier
- * test of its alignment proved. */
-[[nodiscard]] bool writes_sp(std::uint32_t word, const Decoded& decoded) noexcept {
+/* A successful access through SP checked its alignment before writeback.
+ * Adding a multiple of 16 preserves that proof. A register post-index
+ * also has displacement zero, but adds a runtime value. */
+[[nodiscard]] bool may_change_sp_alignment(std::uint32_t word, const Decoded& decoded) noexcept {
     switch (decoded.kind) {
     case Kind::data_processing:
         return decoded.shape.rd == Role::stack && (word & 31U) == 31U;
     case Kind::streaming_fp_memory:
     case Kind::memory: {
         using Mode = MemoryForm::Mode;
-        return decoded.memory.rn == 31U &&
-            (decoded.memory.mode == Mode::pre_index || decoded.memory.mode == Mode::post_index);
+        const auto& form = decoded.memory;
+        return form.rn == 31U && (form.mode == Mode::pre_index || form.mode == Mode::post_index) &&
+            (form.post_register || form.displacement % 16 != 0);
     }
     default:
         return false;
@@ -1063,29 +1069,44 @@ void lower_unit(
         case Kind::data_processing:
             lower_data_processing(unit, word, decoded.shape);
             break;
-        case Kind::pc_relative:
-            lower_pc_relative(unit, words[index], unit.pc() + 4U * std::uint64_t{index});
+        case Kind::pc_relative: {
+            /* ADRP followed by ADD Xd, Xd, #lo12 makes one constant. No
+             * path may enter the ADD alone. Register 31 would name ZR
+             * in ADRP and SP in ADD. */
+            const auto rd = word & 31U;
+            const bool pair = wide(word) && rd != 31U && !last &&
+                (targets & (std::uint64_t{1} << (index + 1))) == 0 &&
+                (words[index + 1] & 0xffc0'03ffU) == encode::add_immediate(rd, rd, 0);
+            const auto offset = pair ? (words[index + 1] >> 10) & 0xfffU : 0U;
+            lower_pc_relative(unit, word, unit.pc() + 4U * std::uint64_t{index}, offset);
+            if (pair)
+                unit.begin_instruction(++index);
             break;
+        }
         case Kind::memory: {
             /* The accesses of the next instructions that one probe
 			 * serves: a branch target begins a run, never joins one. */
+            const auto& first = decoded.memory;
+            const auto follows = [&](std::size_t at) {
+                if (at >= words.size() || (targets & (std::uint64_t{1} << at)) != 0)
+                    return false;
+                const auto& next = plan.decoded(at);
+                return next.kind == Kind::memory && next.memory.rn == first.rn &&
+                    next.memory.load == first.load;
+            };
+            /* Tracked stores need a record per instruction. Avoid preparing
+             * a run for them and for accesses without a compatible neighbour. */
+            if ((unit.tracking() && !first.load) || !follows(index + 1U)) {
+                lower_memory(unit, words[index], first, index);
+                break;
+            }
             std::array<RunMember, maximum_run> run;
             std::size_t available = 0;
-            run[available++] = {words[index], decoded.memory, index};
-            while (available < maximum_run && index + available < words.size() &&
-                (targets & (std::uint64_t{1} << (index + available))) == 0) {
-                const auto& next = plan.decoded(index + available);
-                if (next.kind != Kind::memory)
-                    break;
-                run[available] = {words[index + available], next.memory,
-                    static_cast<std::uint32_t>(index + available)};
-                ++available;
-            }
-            /* A tracked unit records each store at its own instruction's
-			 * index, which a run of stores behind one probe does not. */
-            const auto shared = unit.tracking() && !run[0].form.load
-                ? std::size_t{1}
-                : run_length(std::span<const RunMember>{run.data(), available});
+            do {
+                const auto at = static_cast<std::uint32_t>(index + available);
+                run[available++] = {words[at], plan.decoded(at).memory, at};
+            } while (available < maximum_run && follows(index + available));
+            const auto shared = run_length(std::span<const RunMember>{run.data(), available});
             if (shared >= 2) {
                 if (const auto straddle =
                         lower_run(unit, std::span<const RunMember>{run.data(), shared}))
@@ -1187,7 +1208,7 @@ void lower_unit(
             ended = true;
             break;
         }
-        if (writes_sp(word, decoded))
+        if (may_change_sp_alignment(word, decoded))
             unit.forget_sp();
         ++index;
     }

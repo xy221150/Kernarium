@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <limits>
 #include <new>
 #include <span>
 
@@ -89,19 +90,19 @@ JitExecutor::Implementation::validate_stale_block(
   const auto set_index = cache_index(generation, key, geometry_.cache_sets);
   auto &set = (*block_cache_)[set_index];
   CompiledBlock *stale{};
-  for (std::size_t way = 0; way < set.ways.size(); ++way) {
-    auto &block = set.ways[way];
-    if (block.function != nullptr && block.generation == generation &&
-        block.code_changes == changes && block.key == key) {
+  for (auto &block : set.ways) {
+    /* Most other ways belong to the same address space and code
+     * sequence. Reject them on their translation key alone. */
+    if (block.key != key || block.generation != generation ||
+        block.function == nullptr)
+      continue;
+    if (block.code_changes == changes) {
       block.stamp = ++stamp_;
       activate_link(block);
       return &block;
     }
-    if (block.function != nullptr && block.generation == generation &&
-        block.key == key &&
-        (stale == nullptr || block.stamp > stale->stamp)) {
+    if (stale == nullptr || block.stamp > stale->stamp)
       stale = &block;
-    }
   }
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   if (!reuse_validated_stale_blocks_ || stale == nullptr)
@@ -132,13 +133,13 @@ JitExecutor::Implementation::validate_stale_block(
         stale->link->allowed_selectors != 0 &&
         stale->link->activation_epoch == link_epoch_;
 #endif
-    *stale = {};
+    discard_cached_block(*stale);
     break;
   case JitCacheValidationResult::fault:
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     ++cache_validation_diagnostics_.validation_faults;
 #endif
-    *stale = {};
+    discard_cached_block(*stale);
     break;
   case JitCacheValidationResult::sequence_race:
 #if UML_JIT_RUNTIME_DIAGNOSTICS
@@ -149,21 +150,46 @@ JitExecutor::Implementation::validate_stale_block(
   return nullptr;
 }
 
+void JitExecutor::Implementation::discard_cached_block(
+    CompiledBlock &block) noexcept {
+  /* The links retain code and their own metadata, never a pointer to the
+   * validation copy. T32 saves halfwords packed two to a word. */
+  if (block.saved_guest_words != nullptr) {
+    const auto words = aarch32::key_isa(block.key) == aarch32::GuestIsa::t32
+                           ? (block.saved_units + 1U) / 2U
+                           : block.saved_units;
+    const auto offset = static_cast<std::size_t>(
+        block.saved_guest_words - saved_words_.get());
+    if (words != 0 && words <= free_saved_words_.size() &&
+        offset < std::numeric_limits<std::uint32_t>::max()) {
+      auto &head = free_saved_words_[words - 1U];
+      saved_words_[offset] = head;
+      head = static_cast<std::uint32_t>(offset + 1U);
+    }
+  }
+  block = {};
+}
+
 [[nodiscard]] CompiledBlock *JitExecutor::Implementation::replacement(
     unsigned long generation, std::uint64_t changes, std::uint64_t key) {
   const auto set_index = cache_index(generation, key, geometry_.cache_sets);
   auto &set = (*block_cache_)[set_index];
   std::size_t selected_way = 0;
-  for (std::size_t way = 0; way < set.ways.size(); ++way)
-    if (set.ways[way].function == nullptr ||
-        set.ways[way].stamp < set.ways[selected_way].stamp)
+  for (std::size_t way = 0; way < set.ways.size(); ++way) {
+    /* Populate a partly full set in search order. */
+    if (set.ways[way].function == nullptr) {
       selected_way = way;
+      break;
+    }
+    if (set.ways[way].stamp < set.ways[selected_way].stamp)
+      selected_way = way;
+  }
   auto *selected = &set.ways[selected_way];
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   cache_validation_diagnostics_.cache_replacements +=
       selected->function != nullptr;
 #endif
-  *selected = {};
+  discard_cached_block(*selected);
   selected->generation = generation;
   selected->code_changes = changes;
   selected->key = key;
@@ -189,9 +215,22 @@ CompiledBlock &JitExecutor::Implementation::store_native(unsigned long generatio
   (void)direct_link_refusals;
 #endif
   auto &block = *replacement(generation, changes, key);
-  if (guest_words.size() <= saved_words_capacity_ - saved_words_used_) {
-    auto *saved = saved_words_.get() + saved_words_used_;
+  std::uint32_t *saved = nullptr;
+  /* Use an exact fit first. The untouched tail can then serve a later
+   * block of any length without splitting a discarded span. */
+  if (!guest_words.empty() && guest_words.size() <= free_saved_words_.size()) {
+    auto &head = free_saved_words_[guest_words.size() - 1U];
+    if (head != 0) {
+      saved = saved_words_.get() + (head - 1U);
+      head = *saved;
+    }
+  }
+  if (saved == nullptr &&
+      guest_words.size() <= saved_words_capacity_ - saved_words_used_) {
+    saved = saved_words_.get() + saved_words_used_;
     saved_words_used_ += guest_words.size();
+  }
+  if (saved != nullptr) {
     std::copy(guest_words.begin(), guest_words.end(), saved);
     block.saved_guest_words = saved;
   }
@@ -275,6 +314,7 @@ void JitExecutor::Implementation::clear_cache() noexcept {
   v2_unit_kinds_.clear();
 #endif
   saved_words_used_ = 0;
+  free_saved_words_ = {};
   link_generation_ = 0;
   link_code_changes_ = 0;
   ::uml::platform::noteJitUnlinkedHits(unlinked_hits_ %

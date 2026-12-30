@@ -63,10 +63,9 @@ struct JitCacheGeometry final {
 	[[nodiscard]] bool operator==(const JitCacheGeometry &) const noexcept =
 		default;
 	[[nodiscard]] bool valid() const noexcept;
-	/* The saved-word arena: the guest words each cached block keeps to be
-	 * validated exactly after an unrelated code change. It holds the words
-	 * of the blocks translated since the cache was last cleared, so it
-	 * scales with the cache's sets, not with their ways. */
+	/* The saved-word arena scales with the cache's sets. A cached block
+	 * keeps its exact guest words for validation after an unrelated code
+	 * change. Discarding the block frees its span for one of the same size. */
 	[[nodiscard]] std::size_t saved_guest_word_bytes() const noexcept;
 	[[nodiscard]] std::size_t total_bytes() const noexcept;
 	/* The executable memory one executor of this geometry keeps: its code,

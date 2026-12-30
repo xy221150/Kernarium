@@ -288,6 +288,7 @@ private:
   [[nodiscard]] CompiledBlock *replacement(unsigned long generation,
                                            std::uint64_t changes,
                                            std::uint64_t key);
+  void discard_cached_block(CompiledBlock &block) noexcept;
   /* Stores a translation as the cache slot's block. `guest_words` is copied
    * to the executor's saved-word arena as the block's validation words, or
    * left out when the arena is full. The block counts `instruction_count`
@@ -477,11 +478,13 @@ private:
   JitCacheExecutorLease cache_lease_;
   JitCacheGeometry geometry_;
   std::unique_ptr<BlockCache> block_cache_;
-  /* The saved guest words of the blocks stored since the cache was cleared,
-   * one after another and allocated without value-initializing them. */
+  /* Saved words are private to a cache way. Once the bump allocation
+   * runs out, reuse discarded spans of the same size. Each free span's
+   * first word holds the next one's one-based offset (zero ends a list). */
   std::size_t saved_words_capacity_{};
   std::unique_ptr<std::uint32_t[]> saved_words_;
   std::size_t saved_words_used_{};
+  std::array<std::uint32_t, maximum_block_instructions> free_saved_words_{};
   JitBlockLink empty_link_;
   JitBlockLinkTable links_;
   JitIndirectLinkTable indirect_links_;

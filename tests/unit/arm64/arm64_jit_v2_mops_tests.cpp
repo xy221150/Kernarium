@@ -150,15 +150,24 @@ void warmed_transfers_keep_every_register()
 			words.push_back(0x3900'001fU | (d << 5)); // STRB WZR
 		append_sequence(words, family, d, source, n);
 		words.push_back(svc);
-		const auto result = compare_twice(words, initial, false);
 		const auto event = cross && fault ? Event::memory_fault : Event::system_call;
-		for (const auto *run : {&result.v2_cold, &result.v2_warm}) {
-			const bool admitted = !cross && (!cold || run == &result.v2_warm);
-			require(run->event == event);
-			require(run->v2_counts.mops_resumed == (admitted ? 1U : 0U));
-			require(run->v2_counts.terminals == (admitted ? 0U : 1U));
-			if (set)
-				require(run->cpu.registers[source] == initial.registers[source]);
+		for (const bool tagged : {false, true}) {
+			auto cpu = initial;
+			if (tagged) {
+				cpu.tbi_enabled = true;
+				cpu.registers[d] |= 0x1200'0000'0000'0000ULL;
+				if (!set)
+					cpu.registers[source] |= 0xfe00'0000'0000'0000ULL;
+			}
+			const auto result = compare_twice(words, cpu, false);
+			for (const auto *run : {&result.v2_cold, &result.v2_warm}) {
+				const bool admitted = !cross && (!cold || run == &result.v2_warm);
+				require(run->event == event);
+				require(run->v2_counts.mops_resumed == (admitted ? 1U : 0U));
+				require(run->v2_counts.terminals == (admitted ? 0U : 1U));
+				if (set)
+					require(run->cpu.registers[source] == initial.registers[source]);
+			}
 		}
 	}
 }
@@ -370,19 +379,27 @@ void mops_rechecks_permissions_and_address_space()
 
 void a_resumed_triple_uses_trained_direct_and_indirect_links()
 {
-	std::vector<std::uint32_t> words;
-	append_sequence(words, Family::copy_general);
-	words.push_back(0xd65f'0060U); // RET x3
-	words.push_back(svc);
-	auto initial = operation(Family::copy_general, unmapped, unmapped, 0);
-	initial.registers[3] = code_base + 16;
-	const auto pair = compare_twice(words, initial);
-	for (const auto *run : {&pair.v2_cold, &pair.v2_warm}) {
-		require(run->event == Event::system_call && run->executed == words.size());
-		require(run->v2_counts.mops_resumed == 1 && run->v2_counts.terminals == 0);
+	for (const bool tagged : {false, true}) {
+		std::vector<std::uint32_t> words;
+		auto initial = operation(Family::copy_general, unmapped, unmapped, 0);
+		if (tagged) {
+			words = {0x3940'003fU, 0x3900'001fU}; // warm x1 and x0
+			initial = operation(Family::copy_general,
+				tag | (data_base + page), tag | data_base, 128);
+			initial.tbi_enabled = true;
+		}
+		append_sequence(words, Family::copy_general);
+		words.push_back(0xd65f'0060U); // RET x3
+		initial.registers[3] = code_base + 4 * words.size();
+		words.push_back(svc);
+		const auto pair = compare_twice(words, initial);
+		for (const auto *run : {&pair.v2_cold, &pair.v2_warm}) {
+			require(run->event == Event::system_call && run->executed == words.size());
+			require(run->v2_counts.mops_resumed == 1 && run->v2_counts.terminals == 0);
+		}
+		require(pair.v2_cold.v2_counts.links >= 1 && pair.v2_cold.v2_counts.indirect_trains >= 1);
+		require(pair.v2_warm.v2_counts.dispatches == 1 && pair.v2_warm.v2_counts.indirect_misses == 0);
 	}
-	require(pair.v2_cold.v2_counts.links >= 1 && pair.v2_cold.v2_counts.indirect_trains >= 1);
-	require(pair.v2_warm.v2_counts.dispatches == 1 && pair.v2_warm.v2_counts.indirect_misses == 0);
 }
 
 void a_builder_relower_retires_the_prefix_and_the_mops_triple()
@@ -1100,8 +1117,7 @@ void a_loop_of_sequences_retires_exactly()
 	require(result.executed == 30U * 7U + 1U);
 }
 
-/* Tagged addresses, where the guest ignores the top byte, are the helper's to
- * resolve. */
+/* Tags affect translation only when the guest does not ignore the top byte. */
 void tagged_addresses_match_the_gadget_reference()
 {
 	constexpr std::size_t source = 0x100;

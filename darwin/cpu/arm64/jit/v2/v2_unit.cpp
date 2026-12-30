@@ -12,7 +12,11 @@ UnitBuilder::UnitBuilder(std::uint64_t pc, std::size_t length, bool tbi, UnitMod
     reset(pc, length, tbi, mode);
 }
 
-void UnitBuilder::reset(std::uint64_t pc, std::size_t length, bool tbi, UnitMode mode) noexcept {
+constexpr std::uint32_t short_site_limit = UML_V2_SITE_BANKS << 16U;
+
+void UnitBuilder::reset(std::uint64_t pc, std::size_t length, bool tbi, UnitMode mode,
+    std::size_t site_base_limit) noexcept {
+    short_stubs_ = site_base_limit <= short_site_limit - maximum_sites;
     count_ = 0;
     fixups_.clear();
     pending_count_ = 0;
@@ -29,6 +33,7 @@ void UnitBuilder::reset(std::uint64_t pc, std::size_t length, bool tbi, UnitMode
     entry_test_ = false;
     exhausted_ = false;
     ordered_fixups_ = every_fixup;
+    link_high_ = no_word;
     pc_ = pc;
     length_ = length;
     tbi_ = tbi;
@@ -158,29 +163,71 @@ void UnitBuilder::exit_register(ExitKind kind, std::uint32_t index) noexcept {
     branch_to_exit(kind, index);
 }
 
-void UnitBuilder::link_exit(ExitKind kind, std::uint32_t index, std::uint64_t target) noexcept {
-    const auto row = exit_row(kind);
-    if (unlinked()) {
-        if (row.resume != Resume::target) {
-            failed_ = true;
-            return;
-        }
-        exit(kind, index, target);
-        return;
+/* BL has already set x30. A nearby target can take fewer words relative
+ * to it than as a constant. Both differences wrap as the guest PC does. */
+static bool shorter_call_target(
+    UnitBuilder& unit, std::uint64_t target, std::uint64_t link) noexcept {
+    const bool subtract = link - target < target - link;
+    const auto distance = subtract ? link - target : target - link;
+    if (distance >= (1U << 24))
+        return false;
+    const auto high = static_cast<unsigned>(distance >> 12);
+    const auto low = static_cast<unsigned>(distance & 0xfffU);
+    unsigned moves = 0;
+    for (auto rest = target; rest != 0; rest >>= 16)
+        moves += (rest & 0xffffU) != 0;
+    if (moves <= (high && low ? 2U : 1U))
+        return false;
+
+    if (high)
+        unit.emit(subtract ? encode::sub_immediate_shifted(scratch0, host_link, high)
+                           : encode::add_immediate_shifted(scratch0, host_link, high));
+    if (low || !high) {
+        const auto from = high ? scratch0 : host_link;
+        unit.emit(subtract ? encode::sub_immediate(scratch0, from, low)
+                           : encode::add_immediate(scratch0, from, low));
     }
+    return true;
+}
+
+void UnitBuilder::link_exit(
+    ExitKind kind, std::uint32_t index, std::uint64_t target, bool call) noexcept {
+    const auto row = exit_row(kind);
     if (!thunk_has_exit(row.event) || row.resume != Resume::target ||
         index + (row.counted ? 1U : 0U) > length_) {
         failed_ = true;
         return;
     }
-    const auto refund = exit_refund(kind, static_cast<std::uint32_t>(length_), index);
-    if (refund != 0)
-        emit(encode::add_immediate(host_budget, host_budget, refund));
-    /* The word a link patches: while it is a nop, the unit goes on to leave. */
-    const auto patch = count_;
-    emit(encode::nop);
-    load_constant(scratch0, exit_resume_pc(kind, pc_, index, target));
-    emit(encode::address_behind(scratch1, static_cast<unsigned>(count_ - patch)));
+    const auto link = pc_ + 4U * (index + 1U);
+    if (call)
+        load_constant(host_link, link);
+    if (!unlinked()) {
+        const auto refund = exit_refund(kind, static_cast<std::uint32_t>(length_), index);
+        if (refund != 0)
+            emit(encode::add_immediate(host_budget, host_budget, refund));
+        /* The word a link patches: while it is a nop, the unit goes on to leave. */
+        emit(encode::nop);
+        emit(encode::address_behind(scratch1, 1));
+        /* All exits keep their own refund, patch and patch address. Once
+         * an exit builds the upper part of pc_ with MOVKs, another can
+         * enter just those words with its own low half in scratch0. A
+         * zero low half would start the upper part with a destructive MOVZ. */
+        if (!call && (target >> 16U) != 0 && (target >> 16U) == (pc_ >> 16U) &&
+            (target & 0xffffU) != 0) {
+            if (link_high_ != no_word) {
+                emit(encode::movz(scratch0, static_cast<std::uint16_t>(target), 0));
+                branch_back(link_high_);
+                return;
+            }
+            link_high_ = static_cast<std::uint16_t>(count_ + 1);
+        }
+    }
+    if (!call || !shorter_call_target(*this, target, link))
+        load_constant(scratch0, target);
+    if (unlinked()) {
+        branch_to_exit(kind, index);
+        return;
+    }
     const auto word = count_;
     emit(encode::branch);
     if (!fixups_.add({.word = static_cast<std::uint16_t>(word),
@@ -352,20 +399,43 @@ void UnitBuilder::rollback(const Checkpoint& mark) noexcept {
     pending_count_ = mark.sites;
     inline_site_count_ = mark.inline_sites;
     sp_proven_ = mark.sp_proven;
+    link_high_ = mark.link_high;
     failed_ = false;
     exhausted_ = false;
 }
 
 bool UnitBuilder::number_sites(std::uint32_t base) noexcept {
-    if (failed_ || site_count_ > unnumbered_site - base)
+    const auto limit = short_stubs_ ? short_site_limit : unnumbered_site;
+    if (failed_ || base > limit || site_count_ > limit - base)
         return false;
+    /* finish() appends one external branch fixup per out-of-line
+     * stub, in site order. The MOPS and straddle sites are inline. */
+    auto branch = fixups_.size() - (pending_count_ - inline_site_count_);
+    if (site_count_ == 0)
+        return true;
+    /* Most units use a single bank. Retarget even on reinstallation:
+     * the unit may have moved from a different one. */
+    if (short_stubs_ && inline_site_count_ == 0 &&
+        (base >> 16U) == ((base + site_count_ - 1U) >> 16U)) {
+        const auto target = thunk_memory_slow_offset(base >> 16U);
+        for (std::size_t index = 0; index < site_count_; ++index) {
+            const auto number = base + static_cast<std::uint32_t>(index);
+            words_[sites_[index].stub_word] = encode::movz(scratch2, number & 0xffffU, 0);
+            fixups_.retarget(branch++, target);
+        }
+        return true;
+    }
     for (std::size_t index = 0; index < site_count_; ++index) {
         if (sites_[index].call)
             continue;
         const auto number = base + static_cast<std::uint32_t>(index);
         const auto word = sites_[index].stub_word;
         words_[word] = encode::movz(scratch2, number & 0xffffU, 0);
-        words_[word + 1U] = encode::movk(scratch2, number >> 16U, 1);
+        if (short_stubs_ && sites_[index].helper != Helper::mops_resumable) {
+            fixups_.retarget(branch++, thunk_memory_slow_offset(number >> 16U));
+        } else {
+            words_[word + 1U] = encode::movk(scratch2, number >> 16U, 1);
+        }
     }
     return true;
 }
@@ -376,7 +446,8 @@ bool UnitBuilder::room_for_finish() const noexcept {
 	 * words), each back-edge target's exit (6) and each stub that is not
 	 * already in the unit (3 and 1). */
     const auto stubs = pending_count_ - inline_site_count_;
-    const auto words = 6U + 8U * cold_exit_count_ + 6U * back_edge_test_count_ + 3U * stubs;
+    const auto words = 6U + 8U * cold_exit_count_ + 6U * back_edge_test_count_ +
+        (short_stubs_ ? 2U : 3U) * stubs;
     const auto fixups = 3U + cold_exit_count_ + back_edge_test_count_ + stubs;
     return !failed_ && count_ + words <= word_limit_ && fixups_.size() + fixups <= fixup_capacity;
 }
@@ -446,7 +517,9 @@ void UnitBuilder::back_edge(std::uint32_t inverse, FixupKind kind, std::uint32_t
 }
 
 void UnitBuilder::finish(bool streaming) noexcept {
-    if (failed_)
+    /* A second finish must keep the same sites and their trailing fixups
+     * in lockstep for number_sites(), including on reinstallation. */
+    if (failed_ || ordered_fixups_ != every_fixup)
         return;
     /* A unit that holds the vectors was given the words of its test. */
     if (((vectors_ || streaming) && !entry_test_) || (vectors_ && streaming)) {
@@ -458,10 +531,8 @@ void UnitBuilder::finish(bool streaming) noexcept {
 	 * (store_charge_bit, v2_abi.hpp). */
     if (store_mask_ != 0U && !tracking())
         words_[1] = encode::test_bit_nonzero(host_budget, store_charge_bit);
-    /* The fixups of the words so far are the ones bind_forward() finds (a
-	 * unit finished again keeps them). */
-    if (ordered_fixups_ == every_fixup)
-        ordered_fixups_ = static_cast<std::uint16_t>(fixups_.size());
+    /* Only the fixups of the words so far are ordered for bind_forward(). */
+    ordered_fixups_ = static_cast<std::uint16_t>(fixups_.size());
     /* The charge's sign test (word 1) leaves for the exit that follows. */
     const auto stub = count_;
     if (!fixups_.add({.word = 1,
@@ -532,8 +603,12 @@ void UnitBuilder::finish(bool streaming) noexcept {
                 continue;
             bind_forward(branch);
         }
-        emit(encode::movz(scratch2, unnumbered_site & 0xffffU, 0));
-        emit(encode::movk(scratch2, unnumbered_site >> 16U, 1));
+        if (short_stubs_) {
+            emit(0x1280'0000U | scratch2); // MOVN W28, #0: unnumbered_site
+        } else {
+            emit(encode::movz(scratch2, unnumbered_site & 0xffffU, 0));
+            emit(encode::movk(scratch2, unnumbered_site >> 16U, 1));
+        }
         const auto word = count_;
         emit(encode::branch);
         if (!fixups_.add({.word = static_cast<std::uint16_t>(word),

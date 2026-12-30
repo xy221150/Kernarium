@@ -29,8 +29,8 @@ struct CompiledBlock final {
   std::size_t instruction_count{};
   /* Exact guest bytes used to validate this block after an unrelated global
    * code-sequence change, kept at their length in the executor's saved-word
-   * arena and valid until the cache is cleared. Null when the arena had no
-   * room: the block runs, and a stale lookup retranslates it.
+   * arena until the block is discarded. Null when the arena had no room.
+   * In that case a stale lookup retranslates the block.
    */
   const std::uint32_t *saved_guest_words{};
   bool accesses_fp_state{};

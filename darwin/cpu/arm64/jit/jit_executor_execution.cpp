@@ -12,7 +12,6 @@
 #include "uml_darwin_static_mmu.h"
 
 #include <array>
-#include <cstring>
 #include <optional>
 #include <span>
 
@@ -224,20 +223,16 @@ template <bool Aot>
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     ++cache_validation_diagnostics_.v2_retired_lookups;
 #endif
-    *block = {};
+    discard_cached_block(*block);
   }
 
   /* Speculative fetches after the first word can fail without touching the
    * valid prefix. v2 units extend past conditional branches. */
-  std::array<std::uint32_t, maximum_block_instructions> instructions{};
-  const auto count = fetch_superblock_words(
+  GuestWordBuffer instructions;
+  const auto count = fetch_superblock_window(
       cpu.pc, instructions,
-      [&](std::uint64_t address, std::uint32_t &word) {
-        std::array<std::byte, sizeof(std::uint32_t)> encoded{};
-        if (!memory.fetch(address, encoded))
-          return false;
-        std::memcpy(&word, encoded.data(), encoded.size());
-        return true;
+      [&memory](std::uint64_t address, std::span<std::byte> bytes) {
+        return memory.fetch(address, bytes);
       });
   if (count == 0) {
     record_fetch_fault(memory);
@@ -540,7 +535,8 @@ JitExecutor::Implementation::consume_pending_indirect(CpuState &cpu, unsigned lo
                          std::uint64_t changes,
                          std::uint64_t target_key) noexcept {
   const auto pending = pending_indirect_;
-  pending_indirect_ = {};
+  /* Both ISAs consume the miss. The next miss replaces the whole record. */
+  pending_indirect_.valid = false;
   if (!pending.valid || pending.cpu != &cpu ||
       pending.generation != generation ||
       pending.code_changes != changes ||

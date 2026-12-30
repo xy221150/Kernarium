@@ -95,7 +95,7 @@ static_assert(UML_V2_SLOT_HOST + 8 * 10 == UML_V2_SLOT_CTX);
 static_assert(UML_V2_SLOT_SITE == UML_V2_SLOT_CTX + 8);
 static_assert(UML_V2_SLOT_FLAGS == UML_V2_SLOT_SITE + 8);
 static_assert(UML_V2_SLOT_SPILL == UML_V2_SLOT_FLAGS + 8);
-static_assert(UML_V2_SLOT_SPILL + 8 <= UML_V2_SLOT_ITAB);
+static_assert(UML_V2_SLOT_SPILL + 8 == UML_V2_SLOT_ITAB);
 static_assert(UML_V2_SLOT_TAG == UML_V2_SLOT_ITAB + 8);
 static_assert(UML_V2_SLOT_TAG + 8 <= UML_V2_SLOT_D8);
 /* ldp reaches the pair from sp. */
@@ -103,6 +103,7 @@ static_assert(UML_V2_SLOT_ITAB % 8 == 0 && UML_V2_SLOT_ITAB <= 504);
 static_assert(UML_V2_SLOT_D8 % 16 == 0 && UML_V2_SLOT_D8 > UML_V2_SLOT_FLAGS);
 static_assert(UML_V2_SLOT_D8 + 8 * 8 == UML_V2_FRAME_BYTES);
 static_assert(offsetof(CpuState, vectors) == UML_GADGET_CPU_V0);
+static_assert(offsetof(CpuState, tbi_enabled) == UML_GADGET_CPU_TBI_ENABLED);
 /* stp q reaches the vector file from CpuState's base. */
 static_assert(UML_GADGET_CPU_V0 + 31 * 16 <= 1008);
 static_assert(UML_V2_BRIDGE_Q + 32 * 16 == UML_V2_BRIDGE_BYTES);
@@ -298,7 +299,7 @@ struct ExitRow final {
 
 /* Where the entry of the memory slow path begins in the thunk copy: the
  * stub of a memory access branches to it (v2_trampolines.S). */
-[[nodiscard]] std::uint32_t thunk_memory_slow_offset() noexcept;
+[[nodiscard]] std::uint32_t thunk_memory_slow_offset(unsigned bank = 0) noexcept;
 
 /* The entries of the thunk's shared probe of a run's straddle, one for each
  * direction of an access and each size in bytes it may have: a member of a

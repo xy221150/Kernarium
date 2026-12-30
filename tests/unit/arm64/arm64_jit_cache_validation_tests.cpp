@@ -145,7 +145,8 @@ void executable_permission_change_rejects_saved_block()
 	backing.put32(0, move_immediate(0, 3));
 	backing.put32(4, system_call);
 	JitMapping mapping{generation, base, backing, 1};
-	JitExecutor executor{::uml::cpu::EngineConfiguration{}};
+	JitExecutor executor{::uml::cpu::EngineConfiguration{},
+		JitExecutorDiagnosticsOptions{.saved_word_capacity = 2}};
 	StaticGuestMemory memory;
 	arm64::CpuState cpu{};
 
@@ -174,6 +175,7 @@ void executable_permission_change_rejects_saved_block()
 	diagnostics = executor.cache_validation_diagnostics();
 	require(diagnostics.translations == 2);
 	require(diagnostics.validation_hits == 0);
+	require(diagnostics.saved_word_shortfalls == 0);
 }
 
 void remapped_code_is_refetched_from_the_current_mapping()
@@ -299,7 +301,8 @@ void aarch32_change_retires_only_the_blocks_it_touches(bool thumb)
 	}
 	set_third(2);
 	JitMapping mapping{generation, base, backing, 4};
-	JitExecutor executor{::uml::cpu::EngineConfiguration{}};
+	JitExecutor executor{::uml::cpu::EngineConfiguration{},
+		JitExecutorDiagnosticsOptions{.saved_word_capacity = thumb ? 4U : 5U}};
 	StaticGuestMemory memory;
 	arm64::CpuState cpu{};
 	cpu.a32 = 1;
@@ -362,6 +365,63 @@ void aarch32_change_retires_only_the_blocks_it_touches(bool thumb)
 	require(after.link_ranged_passes == before.link_ranged_passes + 2);
 	require(after.link_records_retired == before.link_records_retired + 1);
 	require(after.link_ranged_misses == 0);
+	require(after.saved_word_shortfalls == 0);
+
+	/* The second block occupies two words even in Thumb mode, where it
+	 * spans three halfwords. The third block still holds its own copy. */
+	if (thumb)
+		put16(second, 0x3003);
+	else
+		backing.put32(page, 0xe280'0003U);
+	darwin_uml_static_vm_invalidate_code(second);
+	link_up(10);
+	require(executor.cache_validation_diagnostics().saved_word_shortfalls == 0);
+}
+
+void colliding_modes_keep_independent_validation_sequences()
+{
+	constexpr unsigned long generation = 8173;
+	constexpr std::uint64_t base = 0x74'0000;
+	const auto sets = arm64::jit_cache_geometry().cache_sets;
+	const auto tagged = arm64::translation_key(base, arm64::translation_mode_tbi);
+	require(arm64::cache_index(generation, base, sets) ==
+		arm64::cache_index(generation, tagged, sets));
+	JitBacking backing{2};
+	backing.put32(0, system_call);
+	JitMapping mapping{generation, base, backing, 2};
+	JitExecutor executor{::uml::cpu::EngineConfiguration{}};
+	StaticGuestMemory memory;
+	arm64::CpuState cpu{};
+	const auto visit = [&](bool tbi) {
+		cpu.tbi_enabled = tbi;
+		cpu.pc = base;
+		const auto run = run_once(executor, memory, generation, cpu);
+		require(run.event == ::uml::cpu::EngineEvent::system_call);
+		require(run.executed == 1);
+	};
+	visit(false);
+	visit(true);
+	visit(false);
+	require(executor.cache_validation_diagnostics().translations == 2);
+	darwin_uml_static_vm_invalidate_code(base + DARWIN_UML_GUEST_PAGE_SIZE);
+	visit(true);
+	visit(true);
+	require(executor.cache_validation_diagnostics().validation_hits == 1);
+	visit(false);
+	visit(true);
+	const auto result = executor.cache_validation_diagnostics();
+	require(result.validation_hits == 2);
+	require(result.translations == 2);
+
+	/* A publication to their own page retires both units even if
+	 * their guest bytes have stayed the same. */
+	darwin_uml_static_vm_invalidate_code(base);
+	visit(false);
+	visit(true);
+	visit(false);
+	const auto retired = executor.cache_validation_diagnostics();
+	require(retired.v2_retired_lookups == result.v2_retired_lookups + 2);
+	require(retired.translations == result.translations + 2);
 }
 
 void cache_replacement_keeps_validation_metadata_bounded()
@@ -392,7 +452,10 @@ void cache_replacement_keeps_validation_metadata_bounded()
 	for (const auto offset : offsets)
 		backing.put32(offset, system_call);
 	JitMapping mapping{generation, base, backing, pages};
-	JitExecutor executor{::uml::cpu::EngineConfiguration{}};
+	/* Exactly one saved word per way. The fifth translation has to
+	 * reuse the word of the way it replaces. */
+	JitExecutor executor{::uml::cpu::EngineConfiguration{},
+		JitExecutorDiagnosticsOptions{.saved_word_capacity = arm64::cache_ways}};
 	StaticGuestMemory memory;
 	arm64::CpuState cpu{};
 	for (const auto offset : offsets) {
@@ -404,6 +467,7 @@ void cache_replacement_keeps_validation_metadata_bounded()
 	auto diagnostics = executor.cache_validation_diagnostics();
 	require(diagnostics.translations == offsets.size());
 	require(diagnostics.cache_replacements == 1);
+	require(diagnostics.saved_word_shortfalls == 0);
 
 	darwin_uml_static_vm_invalidate_code(base + page - 4U);
 	cpu.pc = base + offsets.back();
@@ -420,6 +484,7 @@ void cache_replacement_keeps_validation_metadata_bounded()
 	diagnostics = executor.cache_validation_diagnostics();
 	require(diagnostics.validation_attempts == 1);
 	require(diagnostics.translations == translations + 1U);
+	require(diagnostics.saved_word_shortfalls == 0);
 }
 
 void arena_reset_discards_saved_validation_words()
@@ -523,6 +588,133 @@ void full_saved_word_arena_runs_blocks_unvalidated()
 	/* The unrelated change kept every link, but nothing was compared for
 	 * this block: its mismatch is no ranged miss. */
 	require(diagnostics.link_ranged_misses == 0);
+}
+
+/* Each rewrite frees exactly two words. An unrelated publication still
+ * validates the replacement and the block on the neighbouring page. */
+void validation_copies_are_reused_only_after_discard()
+{
+	constexpr unsigned long generation = 8132;
+	constexpr std::uint64_t base = 0x97'0000;
+	constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
+	JitBacking backing{4};
+	for (const auto offset : std::array<std::size_t, 2>{0, page}) {
+		backing.put32(offset, move_immediate(0, 1));
+		backing.put32(offset + 4, system_call);
+	}
+	backing.put32(2 * page, move_immediate(0, 7));
+	backing.put32(2 * page + 4, move_immediate(0, 8));
+	backing.put32(2 * page + 8, system_call);
+	JitMapping mapping{generation, base, backing, 4};
+	JitExecutor executor{::uml::cpu::EngineConfiguration{},
+		JitExecutorDiagnosticsOptions{.saved_word_capacity = 4}};
+	StaticGuestMemory memory;
+	const auto run = [&](std::uint64_t offset, unsigned value) {
+		arm64::CpuState cpu{};
+		cpu.pc = base + offset;
+		require(run_once(executor, memory, generation, cpu).event ==
+			::uml::cpu::EngineEvent::system_call);
+		require(cpu.registers[0] == value);
+	};
+	run(0, 1);
+	run(page, 1);
+	constexpr unsigned rounds = 64;
+	for (unsigned round = 0; round < rounds; ++round) {
+		write_mapped32(generation, base, move_immediate(0, round + 2));
+		darwin_uml_static_vm_invalidate_code(base);
+		run(0, round + 2);
+		darwin_uml_static_vm_invalidate_code(base + 3 * page);
+		run(0, round + 2);
+		run(page, 1);
+	}
+	auto counts = executor.cache_validation_diagnostics();
+	require(counts.translations == 2 + rounds && counts.saved_word_shortfalls == 0);
+	require(counts.validation_hits == 2 * rounds && counts.validation_mismatches == rounds);
+
+	/* A one-word replacement and a three-word newcomer cannot take
+	 * the two-word span. The next two-word block can. */
+	write_mapped32(generation, base, system_call);
+	darwin_uml_static_vm_invalidate_code(base);
+	run(0, 0);
+	run(2 * page, 8);
+	write_mapped32(generation, base, move_immediate(0, 9));
+	darwin_uml_static_vm_invalidate_code(base);
+	run(0, 9);
+	darwin_uml_static_vm_invalidate_code(base + 3 * page);
+	run(0, 9);
+	run(page, 1);
+	counts = executor.cache_validation_diagnostics();
+	require(counts.saved_word_shortfalls == 2 && counts.validation_hits == 2 * rounds + 2);
+}
+
+void reuse_preserves_the_tail_for_a_different_length()
+{
+	constexpr unsigned long generation = 8174;
+	constexpr std::uint64_t base = 0x75'0000;
+	constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
+	JitBacking backing{3};
+	backing.put32(0, move_immediate(0, 1));
+	backing.put32(4, system_call);
+	backing.put32(page, move_immediate(0, 3));
+	backing.put32(page + 4, move_immediate(1, 4));
+	backing.put32(page + 8, system_call);
+	JitMapping mapping{generation, base, backing, 3};
+	JitExecutor executor{::uml::cpu::EngineConfiguration{},
+		JitExecutorDiagnosticsOptions{.saved_word_capacity = 5}};
+	StaticGuestMemory memory;
+	const auto visit = [&](std::uint64_t offset, unsigned expected) {
+		arm64::CpuState cpu{};
+		cpu.pc = base + offset;
+		require(run_once(executor, memory, generation, cpu).event ==
+			::uml::cpu::EngineEvent::system_call);
+		require(cpu.registers[0] == expected);
+	};
+	visit(0, 1);
+	write_mapped32(generation, base, move_immediate(0, 2));
+	darwin_uml_static_vm_invalidate_code(base);
+	visit(0, 2);
+	visit(page, 3);
+	require(executor.cache_validation_diagnostics().saved_word_shortfalls == 0);
+	darwin_uml_static_vm_invalidate_code(base + 2 * page);
+	visit(page, 3);
+	visit(0, 2);
+	const auto counts = executor.cache_validation_diagnostics();
+	require(counts.translations == 3 && counts.validation_hits == 2);
+}
+
+void a_cache_reset_forgets_discarded_spans()
+{
+	constexpr unsigned long generation = 8133;
+	constexpr std::uint64_t base = 0x98'0000;
+	constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
+	JitBacking backing{3};
+	backing.put32(0, move_immediate(0, 1));
+	backing.put32(4, system_call);
+	backing.put32(page, move_immediate(0, 3));
+	backing.put32(page + 4, system_call);
+	JitMapping mapping{generation, base, backing, 3};
+	JitExecutor executor{::uml::cpu::EngineConfiguration{},
+		JitExecutorDiagnosticsOptions{.saved_word_capacity = 2, .v2_unit_capacity = 2}};
+	StaticGuestMemory memory;
+	const auto run = [&](unsigned offset) {
+		arm64::CpuState cpu{};
+		cpu.pc = base + offset;
+		require(run_once(executor, memory, generation, cpu).event ==
+			::uml::cpu::EngineEvent::system_call);
+	};
+	run(0);
+	write_mapped32(generation, base, system_call);
+	darwin_uml_static_vm_invalidate_code(base);
+	run(0); // A free two-word span, both units in use.
+	run(page); // Recycle and use both words of the new fill.
+	write_mapped32(generation, base, move_immediate(0, 2));
+	darwin_uml_static_vm_invalidate_code(base);
+	run(0); // No span from the previous fill may be reused here.
+	const auto counts = executor.cache_validation_diagnostics();
+	require(counts.v2_unit_pool_resets == 1 && counts.saved_word_shortfalls == 2);
+	darwin_uml_static_vm_invalidate_code(base + 2 * page);
+	run(page);
+	require(executor.cache_validation_diagnostics().validation_hits == 1);
 }
 
 void reordered_words_cannot_hide_behind_a_digest_collision()
@@ -1228,9 +1420,13 @@ int main()
 	cross_page_block_is_validated_completely();
 	aarch32_change_retires_only_the_blocks_it_touches(false);
 	aarch32_change_retires_only_the_blocks_it_touches(true);
+	colliding_modes_keep_independent_validation_sequences();
 	cache_replacement_keeps_validation_metadata_bounded();
 	arena_reset_discards_saved_validation_words();
 	full_saved_word_arena_runs_blocks_unvalidated();
+	validation_copies_are_reused_only_after_discard();
+	reuse_preserves_the_tail_for_a_different_length();
+	a_cache_reset_forgets_discarded_spans();
 	reordered_words_cannot_hide_behind_a_digest_collision();
 	stale_sequence_control_reports_avoided_translation_work();
 	return 0;

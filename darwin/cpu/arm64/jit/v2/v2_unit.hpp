@@ -95,9 +95,15 @@ namespace encode {
     return 0x927a'e400U | (rn << 5U) | rd;
 }
 
-/* STP xzr, xzr, [x[rn], #offset], offset a multiple of 8 (-512..504). */
+/* STP x[rt], x[rt2], [x[rn], #offset], offset a multiple of 8 (-512..504). */
+[[nodiscard]] constexpr std::uint32_t store_pair(
+    unsigned rt, unsigned rt2, unsigned rn, int offset) noexcept {
+    return 0xa900'0000U | ((static_cast<std::uint32_t>(offset / 8) & 0x7fU) << 15U) | (rt2 << 10U) |
+        (rn << 5U) | rt;
+}
+
 [[nodiscard]] constexpr std::uint32_t store_zero_pair(unsigned rn, int offset) noexcept {
-    return 0xa900'7c1fU | ((static_cast<std::uint32_t>(offset / 8) & 0x7fU) << 15U) | (rn << 5U);
+    return store_pair(host_zero, host_zero, rn, offset);
 }
 
 /* CBZ x[rt], with the displacement left to a fixup. */
@@ -287,9 +293,11 @@ public:
     /* A builder that holds no unit, and is not ok() until reset(): the one
 	 * an executor keeps, so that its 12 KiB are off the stack of a compile. */
     UnitBuilder() noexcept = default;
-    /* Begins a new unit as the constructor does, dropping the last one. */
+    /* An executor can bound the next site's number by its current table
+     * size. A recycle can only lower that bound. Without one the stubs
+     * retain the full range, including the single-instruction number. */
     void reset(std::uint64_t pc, std::size_t length, bool tbi = false,
-        UnitMode mode = UnitMode::linked) noexcept;
+        UnitMode mode = UnitMode::linked, std::size_t site_base_limit = unnumbered_site) noexcept;
 
     /* Keeps the words after the charge for the unit's entry test of the
 	 * dispatch's flags (entry_test_words, v2_abi.hpp): a lowering that may
@@ -428,8 +436,10 @@ public:
 	 * a target that is a constant): its refund, then a `nop` that becomes a
 	 * branch to the target's unit, then the exit of exit() that names the
 	 * site in x27 and goes to the thunk's link exit. In an unlinked unit it
-	 * is exit(): no word is patchable. */
-    void link_exit(ExitKind kind, std::uint32_t index, std::uint64_t target) noexcept;
+	 * is exit(): no word is patchable. A direct call sets x30 before
+	 * the patch word, on both the linked and unlinked paths. */
+    void link_exit(
+        ExitKind kind, std::uint32_t index, std::uint64_t target, bool call = false) noexcept;
     /* A leaving indirect branch through the host register `host` (not a
 	 * scratch register, and not one that is written before the branch), or
 	 * through scratch0 with the target in it (a register of the frame loaded
@@ -472,9 +482,10 @@ public:
         std::size_t sites{};
         std::size_t inline_sites{};
         bool sp_proven{};
+        std::uint16_t link_high{no_word};
     };
     [[nodiscard]] Checkpoint checkpoint() const noexcept {
-        return {count_, fixups_.size(), pending_count_, inline_site_count_, sp_proven_};
+        return {count_, fixups_.size(), pending_count_, inline_site_count_, sp_proven_, link_high_};
     }
     void rollback(const Checkpoint& mark) noexcept;
     /* Whether finish() still has the room for the exits and the stubs
@@ -543,7 +554,7 @@ public:
 
     /* Numbers the stubs finish() emitted `base`, `base` + 1, ... in the order
 	 * of sites(): the index of each stub's record in the table of the
-	 * arena's sites. False when the numbers would reach unnumbered_site;
+	 * arena's sites. False when a number would exceed its stub's range;
 	 * no stub is changed then. Numbering is repeatable: a unit placed again
 	 * after a reset of the arena is numbered from the new base. */
     [[nodiscard]] bool number_sites(std::uint32_t base) noexcept;
@@ -597,6 +608,7 @@ private:
     std::uint64_t store_mask_{};
     std::size_t length_{};
     bool tbi_{};
+    bool short_stubs_{};
     UnitMode mode_{};
     bool vectors_{};
     bool superblock_{};
@@ -610,6 +622,8 @@ private:
 	 * them while the unit is lowered; finish() adds the others. */
     static constexpr std::uint16_t every_fixup = 0xffff;
     std::uint16_t ordered_fixups_{every_fixup};
+    /* MOVKs completing a direct target in the same 64 KiB as the unit. */
+    std::uint16_t link_high_{no_word};
     std::size_t word_limit_{capacity_words};
     std::size_t site_limit_{maximum_sites};
 };

@@ -40,6 +40,7 @@ enum Layout : std::size_t {
     layout_link,
     layout_indirect,
     layout_mops,
+    layout_site_banks,
     /* The straddle's entries: the six sizes (1 to 32 bytes) of a read, then of
      * a write. */
     layout_straddle,
@@ -85,8 +86,11 @@ std::uint32_t thunk_exit_offset(Event event) noexcept {
     return exit_slot(event, slot) ? uml_arm64_jit_v2_thunk_layout[slot] : 0U;
 }
 
-std::uint32_t thunk_memory_slow_offset() noexcept {
-    return uml_arm64_jit_v2_thunk_layout[layout_memory_slow];
+std::uint32_t thunk_memory_slow_offset(unsigned bank) noexcept {
+    assert(bank < UML_V2_SITE_BANKS);
+    if (bank == 0)
+        return uml_arm64_jit_v2_thunk_layout[layout_memory_slow];
+    return uml_arm64_jit_v2_thunk_layout[layout_site_banks] + (bank - 1U) * 8U;
 }
 
 std::uint32_t thunk_straddle_offset(bool write, unsigned span) noexcept {
@@ -245,15 +249,17 @@ template <typename T> [[nodiscard]] T frame_load(const std::byte* frame, unsigne
     const auto contains = [count](std::uint64_t address) {
         return count <= DARWIN_UML_GUEST_PAGE_SIZE - (address & (DARWIN_UML_GUEST_PAGE_SIZE - 1));
     };
-    const auto entry = [&tlb](std::uint64_t address) -> const auto& {
-        const auto key = address >> DARWIN_UML_GUEST_PAGE_SHIFT;
+    const auto page = [&cpu](std::uint64_t address) {
+        return cpu.untag_data_address(address) >> DARWIN_UML_GUEST_PAGE_SHIFT;
+    };
+    const auto entry = [&tlb, &page](std::uint64_t address) -> const auto& {
+        const auto key = page(address);
         return tlb.entries[key & (::uml::memory::tlb_entry_count - 1)];
     };
     assert(count == 0 ||
-        (contains(destination) &&
-            entry(destination).write_page == (destination >> DARWIN_UML_GUEST_PAGE_SHIFT)));
+        (contains(destination) && entry(destination).write_page == page(destination)));
     assert(count == 0 || family == arm64::detail::MopsFamily::set ||
-        (contains(source) && entry(source).read_page == (source >> DARWIN_UML_GUEST_PAGE_SHIFT)));
+        (contains(source) && entry(source).read_page == page(source)));
 #endif
     const auto resume = reinterpret_cast<std::uint64_t>(context.sites.base()) + site.resume;
     std::uint32_t flags{};
@@ -392,18 +398,19 @@ Installed install(
 
 Installed install(jit::detail::ExecutableArena& arena, std::span<std::uint32_t> words,
     const FixupTable& fixups) noexcept {
-    const auto place = arena.placement(words.size_bytes());
-    if (!place)
-        return {nullptr, InstallStatus::arena_full};
-    /* Without slabs there is no thunk copy for the unit to branch to. */
-    if (place.thunk == nullptr ||
-        !fixups.resolve(words, reinterpret_cast<std::uintptr_t>(place.code),
-            reinterpret_cast<std::uintptr_t>(place.thunk)))
-        return {nullptr, InstallStatus::out_of_reach};
-    const auto* code = arena.store(words);
-    if (code != place.code)
-        return {nullptr, InstallStatus::arena_full};
-    return {code, InstallStatus::installed};
+    Installed installed;
+    installed.code = arena.store(words, [&](const auto& place) noexcept {
+        /* Without slabs there is no thunk copy for the unit to branch to. */
+        if (place.thunk == nullptr ||
+            !fixups.resolve(words, reinterpret_cast<std::uintptr_t>(place.code),
+                reinterpret_cast<std::uintptr_t>(place.thunk))) {
+            installed.status = InstallStatus::out_of_reach;
+            return false;
+        }
+        installed.status = InstallStatus::installed;
+        return true;
+    });
+    return installed;
 }
 
 namespace {

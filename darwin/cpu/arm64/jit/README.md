@@ -51,9 +51,11 @@ executors' caps is not allocated, and no translation is shared between
 executors ([`jit_cache_geometry.hpp`](jit_cache_geometry.hpp) owns the
 derivation and its sizes). The compile arena, link tables, stub records and
 saved guest words are charged to each executor's share, and the
-code arena takes what they leave. A32 and T32 use saved guest words to
-revalidate a stale block exactly. When these words are unavailable, a stale
-block is retranslated and tracked stores execute one instruction at a time.
+code arena takes what they leave. Discarded validation copies are reused by
+length before the executor touches more of the saved-word pool. A32 and T32
+use saved guest words to revalidate a stale block exactly. When these words
+are unavailable, a stale block is retranslated and tracked stores execute
+one instruction at a time.
 A64 refetches the superblock when it needs to compile a tracked unit. Device
 preparation wires each executor's executable region (the code arena and its two
 companions) for the process's lifetime, so a larger arena is wired memory; link
@@ -164,9 +166,11 @@ geometry, per executor, subject to the region limit.
 Guest entry fails if the code or single-instruction arena is unavailable.
 
 **Units.** A unit is a superblock of at most 64 instructions
-(`v2/v2_compiler.hpp` lists what v2 lowers and what ends a unit). It goes on past
-a conditional branch, up to the sixth. The taken side of a forward conditional
-is a linked exit refunding what the unit did not run; a branch to an earlier
+(`v2/v2_compiler.hpp` lists what v2 lowers and what ends a unit). The scanner
+reads page-bounded windows and requests the next page only when needed.
+The unit can extend past conditional branches up to the sixth. A taken
+forward conditional has a linked exit that refunds the skipped instructions.
+A branch to an earlier
 instruction of the unit is a back-edge that charges the passes it repeats and
 leaves for the dispatcher at its target when the budget cannot pay, so a
 dispatch retires at most 4,096 instructions whatever a unit holds, and the
@@ -214,13 +218,14 @@ is emptied with the arena (`v2/v2_runtime.hpp`).
 A fused FEAT_MOPS triple ends its unit at the epilogue. In a linked,
 non-streaming dispatch a shared thunk checks the live operands before
 entering the memory bridge. Zero length needs no translation. Other lengths
-require untagged operands contained in one guest page each and cached read
-and write permissions. The memory bridge stores the chunk as the unit's native
-stores run, without the lock the terminal helper takes, and only while the
-dispatch's store publication is direct; it then resumes at the unit's
-ordinary outgoing link. A declined triple runs from its prologue through the
-terminal helper. An independently entered epilogue uses the operands and flags
-left by prior execution.
+require each range to fit in one guest page with cached permissions.
+With top-byte ignore enabled, the guard probes the untagged pages and
+preserves the original tags for writeback. The memory bridge stores the
+chunk as the unit's native stores run, without the lock the terminal
+helper takes, and only while the dispatch publishes direct stores. It then
+resumes at the unit's ordinary outgoing link. A declined triple runs from
+its prologue through the terminal helper. An independently entered epilogue
+uses the operands and flags left by prior execution.
 
 **Floating-point environment.** The refill is C++ and runs under the host's FP
 environment, so its bridge saves what the unit has live and no more: the whole

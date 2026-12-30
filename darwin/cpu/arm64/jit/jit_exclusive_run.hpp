@@ -3,6 +3,7 @@
 
 #include "cpu/arm64/jit/jit_runtime_contract.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -299,6 +300,31 @@ template <typename Fetch>
     ++count;
   }
   return count;
+}
+
+/* Fetch only from the page the scan has reached. Every word in the
+ * window passed the same execute check. A short unit that ends at the
+ * page edge never registers the following page as a code holder. */
+template <typename Fetch>
+[[nodiscard]] std::size_t fetch_superblock_window(
+    std::uint64_t pc, std::span<std::uint32_t> words, Fetch &&fetch) {
+  constexpr std::size_t page = DARWIN_UML_GUEST_PAGE_SIZE;
+  constexpr std::size_t chunk = 16;
+  std::size_t available = 0;
+  return fetch_superblock_words(pc, words,
+      [&](std::uint64_t address, std::uint32_t &word) {
+        const auto index = static_cast<std::size_t>((address - pc) / sizeof(word));
+        if (index >= available) {
+          const auto left = page - static_cast<std::size_t>(address & (page - 1));
+          const auto count = (address & 3U) != 0 ? 1U :
+              std::min({chunk, words.size() - index, left / sizeof(word)});
+          if (!fetch(address, std::as_writable_bytes(words.subspan(index, count))))
+            return false;
+          available = index + count;
+        }
+        word = words[index];
+        return true;
+      });
 }
 
 } // namespace uml::cpu::arm64

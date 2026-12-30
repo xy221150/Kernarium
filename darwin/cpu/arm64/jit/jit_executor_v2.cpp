@@ -205,7 +205,8 @@ JitExecutor::Implementation::compile_v2_block(
   const bool tbi = (translation_key_mode(key) & translation_mode_tbi) != 0U;
   /* The executor's own builder: its bytes are not on this frame. */
   auto &unit = v2_context_->unit;
-  unit.reset(pc, length, tbi, mode);
+  const auto site_base_limit = v2_context_->sites.size();
+  unit.reset(pc, length, tbi, mode, site_base_limit);
   v2::lower_unit(unit, fetched.first(length), plan);
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   if (v2_compile_failure_ ==
@@ -225,7 +226,7 @@ JitExecutor::Implementation::compile_v2_block(
 #endif
     length = v2::scan_unit(fetched.first(length / 2U), tracked, sme_mode, plan)
                  .length;
-    unit.reset(pc, length, tbi, mode);
+    unit.reset(pc, length, tbi, mode, site_base_limit);
     v2::lower_unit(unit, fetched.first(length), plan);
   }
   if (!unit.ok())
@@ -390,6 +391,10 @@ JitExecutor::Implementation::compile_v2_block(
       unit.uses_fp_environment(), false);
   /* The block names its unit by the number the table gave it. */
   block.v2 = true;
+  /* A recycle is the only way a compile can undo the synchronization
+   * before lookup. Give the retry its new context before its first exit. */
+  if (recycled)
+    v2_prepare_dispatch(generation, changes);
   return {&block, span.decoder_miss ? V2Status::decoder_miss
                                     : V2Status::ready};
 }
@@ -416,7 +421,16 @@ void JitExecutor::Implementation::v2_prepare_dispatch(
     }
 #endif
   }
-  v2_sync_links(generation, code_changes);
+  if (link_context_ == nullptr)
+    return;
+  /* Only a change of owner or code needs the range history or a wipe. */
+  if (links.reconciled_epoch != next_link_epoch_) [[unlikely]]
+    v2_forget_displaced_contexts();
+  const auto index =
+      static_cast<unsigned>(link_context_ - link_contexts_.data());
+  const auto &context = links.patches.context(index);
+  if (context.owner_epoch != link_epoch_ || context.code_changes != code_changes)
+    v2_sync_links(generation, code_changes);
 }
 
 /* Brings the address space's links up to date with the guest's code: a
@@ -427,9 +441,6 @@ void JitExecutor::Implementation::v2_prepare_dispatch(
 void JitExecutor::Implementation::v2_sync_links(unsigned long generation,
                                                 std::uint64_t code_changes) {
   auto &links = *v2_context_->links;
-  if (link_context_ == nullptr)
-    return;
-  v2_forget_displaced_contexts();
   const auto index =
       static_cast<unsigned>(link_context_ - link_contexts_.data());
   auto &context = links.patches.context(index);
@@ -449,8 +460,6 @@ void JitExecutor::Implementation::v2_sync_links(unsigned long generation,
     wipe();
     return;
   }
-  if (context.code_changes == code_changes)
-    return;
   /* The counters of one address space only grow; anything else is a history
    * these links were not made in. */
   std::array<darwin_uml_static_code_change, 32> ranges;
@@ -512,8 +521,6 @@ void JitExecutor::Implementation::v2_sync_links(unsigned long generation,
  * executor's current owner. */
 void JitExecutor::Implementation::v2_forget_displaced_contexts() noexcept {
   auto &links = *v2_context_->links;
-  if (links.reconciled_epoch == next_link_epoch_)
-    return;
   links.reconciled_epoch = next_link_epoch_;
   const auto selected =
       static_cast<std::size_t>(link_context_ - link_contexts_.data());
@@ -595,21 +602,21 @@ void JitExecutor::Implementation::v2_prepare_entry(
     CpuState &cpu, unsigned long generation, std::uint64_t code_changes,
     std::uint64_t block_key, const CompiledBlock &block) {
   auto &links = *v2_context_->links;
-  /* The compile of this dispatch may have recycled the cache. */
-  v2_sync_links(generation, code_changes);
   const auto index =
       static_cast<unsigned>(link_context_ - link_contexts_.data());
   auto &context = links.patches.context(index);
   const auto unit = static_cast<v2::UnitId>(block.internal_entry);
   const bool listed = links.patches.activate(unit, index, context.epoch);
-  const auto pending = links.pending;
-  links.pending = {};
-  /* The exit is the one this run is for: the same vCPU, address space and
-   * code, and the PC and mode the exit's unit went to. */
-  if (listed && pending.valid && pending.cpu == &cpu &&
-      pending.generation == generation &&
-      pending.code_changes == code_changes && pending.epoch == context.epoch &&
-      pending.context == index && pending.target_key == block_key) {
+  const auto &exit = links.pending;
+  const bool valid = exit.valid;
+  links.pending.valid = false;
+  /* AOT may have run the target already. Check its PC and mode first,
+   * then the vCPU, address space and code the exit named. */
+  if (listed && valid && exit.target_key == block_key && exit.cpu == &cpu &&
+      exit.generation == generation && exit.code_changes == code_changes &&
+      exit.epoch == context.epoch && exit.context == index) {
+    /* Snapshot the matched exit before the patch writer can run. */
+    const auto pending = exit;
     if (pending.site != nullptr) {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
       ++cache_validation_diagnostics_.v2_link_site_exits;
@@ -922,21 +929,17 @@ JitExecutor::Implementation::v2_tracked_unit(
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     ++cache_validation_diagnostics_.v2_retired_lookups;
 #endif
-    *unit = {};
+    discard_cached_block(*unit);
     unit = nullptr;
   }
   if (unit == nullptr) {
     /* The words the plain unit was compiled from, read again: the unit is
      * the tracked lowering of the superblock at this PC. */
-    std::array<std::uint32_t, maximum_block_instructions> instructions{};
-    const auto count = fetch_superblock_words(
+    GuestWordBuffer instructions;
+    const auto count = fetch_superblock_window(
         cpu.pc, instructions,
-        [&](std::uint64_t address, std::uint32_t &word) {
-          std::array<std::byte, sizeof(std::uint32_t)> encoded{};
-          if (!memory.fetch(address, encoded))
-            return false;
-          std::memcpy(&word, encoded.data(), encoded.size());
-          return true;
+        [&memory](std::uint64_t address, std::span<std::byte> bytes) {
+          return memory.fetch(address, bytes);
         });
     if (count == 0)
       return {.status = V2Status::fetch_fault};
@@ -959,9 +962,7 @@ JitExecutor::Implementation::v2_tracked_unit(
     if (unit == nullptr)
       return placement;
   }
-  /* The compile may have recycled the cache, and a unit is retired by a
-   * change to guest code only while it is on its context's list. */
-  v2_sync_links(generation, code_changes);
+  /* Only a listed unit can be retired by a change to guest code. */
   if (link_context_ != nullptr) {
     auto &links = *v2_context_->links;
     const auto index =

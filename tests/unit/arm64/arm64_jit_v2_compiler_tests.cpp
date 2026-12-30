@@ -9,6 +9,8 @@
  */
 #include "jit_exclusive_run_support.hpp"
 #include "jit_test_support.hpp"
+#include "runtime_test_route.hpp"
+#include "cpu/arm64/jit/jit_exclusive_run.hpp"
 #include "cpu/arm64/jit/jit_runtime_contract.hpp"
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
 #include "cpu/arm64/jit/v2/v2_memory.hpp"
@@ -394,6 +396,77 @@ void a_unit_goes_on_past_conditional_branches_up_to_the_sixth() {
     require(v2::unit_length(long_run) == 64);
 }
 
+/* An execute check covers a window within one guest page. The scanner may
+ * use a prefix of it, but must reach the next page before fetching from it. */
+void superblock_fetches_stop_at_the_last_page_needed() {
+    using namespace uml::emulator::tests::a64;
+    constexpr auto edge = unit_pc + arm64::page_size;
+    std::array<std::uint32_t, arm64::maximum_block_instructions> source{};
+    const auto check = [&](std::size_t before_edge, unsigned executable_pages,
+                           std::size_t expected, std::size_t capacity = 16) {
+        const auto pc = edge - before_edge * sizeof(std::uint32_t);
+        decltype(source) result{};
+        auto remaining = std::as_bytes(std::span{source}.first(capacity));
+        auto next = pc;
+        unsigned calls = 0;
+        const auto fetch = [&](std::uint64_t address, std::span<std::byte> bytes) {
+            ++calls;
+            require(address == next && !bytes.empty() && bytes.size() % 4 == 0);
+            require(bytes.size() <= remaining.size() &&
+                bytes.size() <= arm64::page_size - address % arm64::page_size);
+            if (address >= unit_pc + executable_pages * arm64::page_size)
+                return false;
+            std::memcpy(bytes.data(), remaining.data(), bytes.size());
+            remaining = remaining.subspan(bytes.size());
+            next += bytes.size();
+            return true;
+        };
+        const auto count =
+            arm64::fetch_superblock_window(pc, std::span{result}.first(capacity), fetch);
+        require(count == expected);
+        require(std::equal(result.begin(), result.begin() + count, source.begin()));
+        return calls;
+    };
+    for (unsigned i = 0; i < source.size(); ++i)
+        source[i] = 0x9100'0000U | (i << 10); // add x0, x0, #i
+    require(check(32, 1, 0, 0) == 0);
+    require(check(32, 0, 0) == 1);
+    require(check(32, 1, 16) == 1);
+    require(check(32, 1, 17, 17) == 2);
+    for (const auto end : {branch(1), 0x9400'0001U, 0xd61f'0020U, 0xd63f'0020U, ret,
+             0xd69f'03e0U, 0xd71f'0800U, system_call, 0xd420'0000U, 0xd440'0000U}) {
+        source.fill(nop);
+        source[4] = end;
+        require(check(5, 1, 5) == 1);
+        source[0] = end;
+        require(check(5, 1, 1) == 1);
+    }
+    source.fill(nop);
+    source[0] = branch_condition(eq, 2);
+    source[1] = compare_branch(true, false, 0, 2);
+    source[2] = test_branch(true, 0, 4, 2);
+    source[5] = system_call;
+    require(check(3, 2, 6) == 2);
+    require(check(3, 1, 3) == 2);
+
+    /* A side exit ends the ordinary span. A store without a readable
+     * retry must leave that span intact even when the store was fetched. */
+    for (const auto* shape : hot_shapes) {
+        std::copy_n(shape->words.begin(), shape->length, source.begin());
+        require(check(shape->store_index, 2, shape->length) == 2);
+        require(check(shape->store_index, 1, shape->store_index) == 2);
+        require(check(shape->length - 1, 1, shape->store_index) == 2);
+        require(check(shape->length, 1, shape->length) == 1);
+    }
+    source[0] = load_pair_exclusive(true, false, 2, 3, 1);
+    source[1] = compare_branch(true, true, 2, 4);
+    source[2] = store_pair_exclusive(true, false, 5, 2, 3, 1);
+    source[3] = compare_branch(false, true, 5, -3);
+    require(check(2, 2, 4) == 2);
+    require(check(3, 1, 2) == 2);
+    require(check(2, 2, 2, 3) == 1); // no room for both store and retry
+}
+
 /* The second access through SP of a unit does not test its alignment again,
  * and an access that follows an SP write does. */
 void a_unit_pays_for_one_alignment_test_through_sp() {
@@ -416,8 +489,7 @@ void a_unit_pays_for_one_alignment_test_through_sp() {
 	 * unit (an add after it too) does not: the second costs less than the
 	 * first. */
     require(two.first - one.first - 1 < one.first - none.first);
-    /* After a write to SP the test is made again: the unit with an SP write
-	 * between the accesses is longer than the one with an add there. */
+    /* Adding eight can misalign SP, so the next access checks it again. */
     require(after_write.first > two.first);
     require(two.second == 2 && after_write.second == 2);
 }
@@ -1124,7 +1196,7 @@ void a_run_with_a_side_exit_rolls_back_through_a_clrex() {
         require(word != clrex);
 }
 
-/* A unit of `words` at unit_pc, installed and run from `cpu`. */
+/* A unit of `words` installed and run from `cpu`. */
 struct Outcome final {
     Event event{};
     std::size_t retired{};
@@ -1132,6 +1204,7 @@ struct Outcome final {
 	 * whether it left through an indirect branch's miss. */
     std::size_t patchable{};
     bool indirect_miss{};
+    std::size_t sp_checks{};
 };
 
 class Runner final {
@@ -1139,28 +1212,36 @@ public:
     Runner() : arena{1024 * 1024}, tlb{std::make_unique<uml::memory::Tlb>()} {
         require(arena.valid());
         v2::use_slabs(arena);
+        context.sites.set_base(arena.base());
     }
 
     Outcome run(const std::vector<std::uint32_t>& words, CpuState& cpu,
-        v2::UnitMode mode = v2::UnitMode::linked) {
+        v2::UnitMode mode = v2::UnitMode::linked, std::uint64_t pc = unit_pc) {
         const auto length = v2::unit_length(words);
         require(length != 0);
-        v2::UnitBuilder unit{unit_pc, length, false, mode};
+        v2::UnitBuilder unit{pc, length, cpu.tbi_enabled, mode};
         v2::lower_unit(unit, std::span{words}.first(length));
         require(unit.ok());
         const auto patchable = static_cast<std::size_t>(
             std::count(unit.words().begin(), unit.words().end(), v2::site_nop));
-        const auto installed = v2::install(arena, unit, 0);
+        const auto sp_checks = static_cast<std::size_t>(std::count(unit.words().begin(),
+            unit.words().end(), v2::encode::and_low_nibble(v2::scratch1, v2::host_guest_sp)));
+        const auto base = static_cast<std::uint32_t>(context.sites.size());
+        require(context.sites.reserve_more(unit.sites().size()));
+        const auto installed = v2::install(arena, unit, base);
         require(installed.status == v2::InstallStatus::installed);
+        require(v2::register_sites(context.sites, unit, installed.code, base));
         /* The flags a dispatch of the unit sets up: its entry test
 		 * leaves for the budget exit without them. */
         context.flags = (unit.uses_vectors() ? UML_V2_FLAG_VECTORS : 0) |
             (unit.uses_fp_environment() ? UML_V2_FLAG_NATIVE_FP : 0);
         context.indirect_miss = 0;
+        tlb->fault_alignment = 0;
+        tlb->tagged_addresses = cpu.tbi_enabled;
         const auto result = uml_arm64_jit_v2_enter(
             &cpu, tlb.get(), installed.code, v2::dispatch_budget, v2::dispatch_budget, &context);
         const auto [event, retired] = arm64::unpack_jit_result(result);
-        return {event, retired, patchable, context.indirect_miss != 0};
+        return {event, retired, patchable, context.indirect_miss != 0, sp_checks};
     }
 
     ExecutableArena arena;
@@ -1175,6 +1256,69 @@ public:
     cpu.sp = 0x7000'0000'1230ULL;
     cpu.pc = unit_pc;
     return cpu;
+}
+
+void sp_alignment_survives_only_aligned_immediate_writeback() {
+    const uml::testing::RuntimeTestRoute runtime_route;
+    constexpr unsigned long generation = 7133;
+    constexpr std::uint64_t base = 0x6900'0000;
+    constexpr std::uint64_t sp = 0xab00'0000'0000'0000ULL | (base + 64);
+    constexpr std::uint32_t push = 0xa9bf'7bfdU; // stp x29, x30, [sp, #-16]!
+    constexpr std::uint32_t pop = 0xa8c1'13e3U;  // ldp x3, x4, [sp], #16
+    constexpr std::uint32_t load = 0xf940'03e5U; // ldr x5, [sp]
+    JitBacking backing{1};
+    JitMapping mapping{generation, base, backing, 1, PROT_READ | PROT_WRITE, 0};
+    Runner runner;
+    runner.tlb->prepare(generation, darwin_uml_static_vm_changes(generation));
+    auto initial = state();
+    initial.tbi_enabled = true;
+    initial.sp = sp;
+    initial.registers[1] = 8;
+    /* The first pass refills both halves of the TLB. The second sees
+     * both translations, including on the faulting rows below. */
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        auto cpu = initial;
+        const auto result = runner.run({push, load, pop, 0xf940'03e6U /* ldr x6, [sp] */}, cpu);
+        require(result.event == Event::continued && result.retired == 4);
+        require(cpu.sp == sp && cpu.registers[3] == initial.registers[29] &&
+            cpu.registers[4] == initial.registers[30] && cpu.registers[5] == initial.registers[29] &&
+            cpu.registers[6] == 0);
+        require(result.sp_checks == 1);
+    }
+    for (const auto first : {0xf841'07e3U, // ldr x3, [sp], #16
+             0x4cdf'73e0U}) {              // ld1 {v0.16b}, [sp], #16
+        auto cpu = initial;
+        const auto result = runner.run({first, load}, cpu);
+        require(result.event == Event::continued && result.retired == 2);
+        require(result.sp_checks == 1 && cpu.sp == sp + 16);
+    }
+    constexpr std::uint32_t pre = 0xf85f'8fe3U; // ldr x3, [sp, #-8]!
+    for (const auto first : {pre, 0xf840'87e3U, // ldr x3, [sp], #8
+             0x4cc1'73e0U}) {                   // ld1 {v0.16b}, [sp], x1
+        auto cpu = initial;
+        const auto result = runner.run({first, load}, cpu);
+        require(result.sp_checks == 2 && result.event == Event::memory_fault && result.retired == 1);
+        require(cpu.sp == (first == pre ? sp - 8 : sp + 8));
+        require(cpu.pc == unit_pc + 4 && cpu.registers[5] == initial.registers[5]);
+        require(runner.tlb->fault_alignment && runner.tlb->fault_address == cpu.sp);
+    }
+    /* A back edge enters the load with SP changed after the first pass. */
+    auto cpu = initial;
+    cpu.registers[0] = 2;
+    const auto loop = runner.run({push, load, 0x9100'23ffU, // add sp, sp, #8
+        0xd100'0400U, 0xb5ff'ffa0U}, cpu);                 // sub x0, x0, #1; cbnz x0, .-12
+    require(loop.sp_checks == 2 && loop.event == Event::memory_fault && loop.retired == 5);
+    require(cpu.pc == unit_pc + 4 && cpu.sp == sp - 8 && runner.tlb->fault_alignment);
+    /* A fault on the first access still precedes its writeback. */
+    for (const auto start : {sp + 8, sp - 64}) {
+        cpu = initial;
+        cpu.sp = start;
+        const auto fault = runner.run({push, load}, cpu);
+        require(fault.event == Event::memory_fault && fault.retired == 0);
+        require(cpu.pc == unit_pc && cpu.sp == start);
+        require(runner.tlb->fault_alignment == (start == sp + 8));
+        require(runner.tlb->fault_address == (start == sp + 8 ? start : base - 16));
+    }
 }
 
 /* Register 31 is the zero register where the form says so and the stack
@@ -1308,6 +1452,39 @@ void register_moves_use_the_frame_transfers_directly() {
     runner.run({0x2a12'03f2U, 0xaa12'07fdU}, cpu);
     require(cpu.registers[18] == static_cast<std::uint32_t>(before.sp));
     require(cpu.registers[29] == 2 * cpu.registers[18]);
+}
+
+void narrow_moves_zero_extend_the_frame_value() {
+    const std::vector<std::uint32_t> words{
+        0x2a12'03e0U, // mov w0, w18
+        0x2a12'03f7U, // mov w23, w18
+        0x1100'02ffU, // mov wsp, w23
+        0x2a12'03f2U, // mov w18, w18
+        0x2a1f'03fdU, // mov w29, wzr
+        0x2a17'03ffU, // mov wzr, w23
+    };
+    Runner runner;
+    auto cpu = state();
+    cpu.registers[18] = 0xdead'beef'8000'0001ULL;
+    cpu.registers[23] = cpu.registers[29] = ~std::uint64_t{};
+    cpu.nzcv = 0xa000'0000U;
+    require(runner.run(words, cpu).retired == words.size());
+    for (const auto reg : {0U, 18U, 23U})
+        require(cpu.registers[reg] == 0x8000'0001U);
+    require(cpu.sp == 0x8000'0001U && cpu.registers[29] == 0 && cpu.nzcv == 0xa000'0000U);
+    /* Four loads and three full-width stores, with no separate copies. */
+    v2::UnitBuilder unit{unit_pc, words.size()};
+    v2::lower_unit(unit, words);
+    const std::vector<std::uint32_t> adds(7, 0x9100'0400U);
+    v2::UnitBuilder plain{unit_pc, adds.size()};
+    v2::lower_unit(plain, adds);
+    require(unit.ok() && plain.ok() && unit.here() == plain.here());
+
+    /* A pinned source, including WSP, still needs narrowing before the store. */
+    cpu = state();
+    cpu.registers[1] = 0x1234'5678'ffff'ffffULL;
+    runner.run({0x2a01'03f2U, 0x1100'03f7U}, cpu);
+    require(cpu.registers[18] == 0xffff'ffffU && cpu.registers[23] == 0x1230U);
 }
 
 /* The second operand of a conditional compare with an immediate is the
@@ -1623,6 +1800,245 @@ void pc_relative_words_and_branch_targets_are_computed_at_the_unit() {
     cpu = state();
     runner.run({0x15ff'ffffU}, cpu); /* b +128 MiB - 4 */
     require(cpu.pc == unit_pc + 0x07ff'fffcULL);
+}
+
+void adrp_and_an_in_place_add_materialize_one_address() {
+    Runner runner;
+    for (const auto rd : {0U, 18U, 29U, 30U}) {
+        const std::uint32_t page = 0xb000'0000U | rd; // adrp xD, +1 page
+        const auto add = v2::encode::add_immediate(rd, rd, 0xfff);
+        auto cpu = state();
+        cpu.nzcv = 0xa000'0000U;
+        require(runner.run({page, add}, cpu).retired == 2);
+        require(cpu.registers[rd] == unit_pc + 0x1fff && cpu.pc == unit_pc + 8);
+        require(cpu.nzcv == 0xa000'0000U);
+        /* The page and offset fit in the same low halfword. */
+        v2::UnitBuilder unit{unit_pc, 2};
+        v2::lower_unit(unit, std::array{page, add});
+        v2::UnitBuilder plain{unit_pc, 1};
+        v2::lower_unit(plain, std::array{page});
+        require(unit.ok() && plain.ok() && unit.here() == plain.here());
+    }
+    /* The ADD may be on the page after the ADRP. The latter's PC names
+     * the page, even for a negative displacement. */
+    auto cpu = state();
+    cpu.pc = unit_pc + 0xffc;
+    runner.run({0xf0ff'ffe1U, 0x9100'0421U}, cpu, v2::UnitMode::linked, cpu.pc);
+    require(cpu.registers[1] == unit_pc - 4096 + 1 && cpu.pc == unit_pc + 0x1004);
+
+    /* On a back-edge the ADD sees the last iteration's address. */
+    cpu = state();
+    cpu.registers[0] = 3;
+    const auto loop = runner.run({0xb000'0018U, 0x9100'0718U, 0xd100'0400U, 0xb5ff'ffc0U}, cpu);
+    require(loop.retired == 10 && cpu.registers[24] == unit_pc + 0x1003);
+
+    /* XZR in ADRP is SP in ADD. A different destination needs both results.
+     * A shifted ADD, a W write and ADDS retain their own semantics. */
+    cpu = state();
+    const auto sp = cpu.sp;
+    cpu.nzcv = 0xf000'0000U;
+    runner.run({0x9000'001fU, 0x9100'43ffU, // adrp xzr; add sp, sp, #16
+                   0xb000'0001U, 0x9100'0422U, // adrp x1; add x2, x1, #1
+                   0xb000'0003U, 0x9140'0463U, // adrp x3; add x3, x3, #1, lsl #12
+                   0x9080'0004U, 0x1100'0484U, // adrp x4, -4 GiB; add w4, w4, #1
+                   0xb000'0005U, 0xb100'04a5U}, // adrp x5; adds x5, x5, #1
+        cpu);
+    require(cpu.sp == sp + 16 && cpu.registers[1] == unit_pc + 0x1000);
+    require(cpu.registers[2] == unit_pc + 0x1001 && cpu.registers[3] == unit_pc + 0x2000);
+    require(cpu.registers[4] == unit_pc + 1 && cpu.registers[5] == unit_pc + 0x1001);
+    require(cpu.nzcv == 0);
+}
+
+void inert_hints_retire_without_host_words() {
+    constexpr std::uint32_t nop = 0xd503'201fU;
+    constexpr std::uint32_t bti = 0xd503'245fU;
+    constexpr std::uint32_t paciasp = 0xd503'233fU;
+    Runner runner;
+    v2::UnitBuilder plain{unit_pc, 1};
+    v2::lower_unit(plain, std::array{0x1000'001fU}); // adr xzr, .
+    require(plain.ok());
+    for (unsigned immediate = 0; immediate < 128; ++immediate) {
+        const auto hint = nop | (immediate << 5U);
+        v2::UnitBuilder unit{unit_pc, 1};
+        v2::lower_unit(unit, std::array{hint});
+        require(unit.ok());
+        if (immediate == 1 || immediate == 6 || immediate == 20 || immediate == 22) {
+            require(unit.here() == plain.here() + 1 && unit.words()[2] == hint);
+        } else if (immediate == 7) {
+            /* XPACLRI has a lowering of its own. */
+            auto cpu = state();
+            cpu.registers[30] = 0xab00'0000'0000'1234ULL;
+            require(runner.run({hint}, cpu).retired == 1 && cpu.registers[30] == 0x1234);
+        } else {
+            require(std::ranges::equal(unit.words(), plain.words()));
+        }
+    }
+    auto cpu = state();
+    const auto empty = runner.run({bti, paciasp, nop}, cpu);
+    require(empty.retired == 3 && cpu.pc == unit_pc + 12);
+    cpu = state();
+    cpu.registers[0] = 3;
+    /* CBNZ loops back to BTI. Each pass still pays for both hints. */
+    const auto loop = runner.run({bti, nop, 0xd100'0400U, 0xb5ff'ffa0U}, cpu);
+    require(loop.retired == 12 && cpu.pc == unit_pc + 16 && cpu.registers[0] == 0);
+
+    /* The memory stub after a hint and an address pair retains its guest index. */
+    const std::array access{bti, 0xb000'0001U, 0x9100'0421U, 0xf940'0020U};
+    for (auto mode : {v2::UnitMode::linked, v2::UnitMode::tracked, v2::UnitMode::unlinked}) {
+        v2::UnitBuilder unit{unit_pc, access.size(), false, mode};
+        v2::lower_unit(unit, access);
+        require(unit.ok() && unit.sites().size() == 1 && unit.sites()[0].index == 3 &&
+            unit.sites()[0].instruction == access.back());
+    }
+}
+
+void a_direct_call_uses_its_return_address_only_for_a_shorter_exit() {
+    constexpr std::uint64_t pc = 0x71'1234'5678ULL;
+    struct Call final {
+        std::uint64_t address;
+        int displacement;
+        unsigned saved;
+    };
+    const std::array cases{
+        Call{pc, 4, 2}, // target = return address
+        Call{pc, 0, 2}, // target = BL itself
+        Call{pc, -64, 2},
+        Call{pc, 4096, 2},
+        Call{pc, 0xfff004, 2}, // shifted immediate alone
+        Call{pc, -0x123450, 1},
+        Call{pc, 0x1000000, 1},
+        Call{pc, 0x1000004, 0}, // out of reach of two ADDs
+        Call{pc, -0x8000000, 0},
+        Call{pc, 0x7fffffc, 0},
+        Call{0x1234'5678, 0x1234, 0}, // two MOVs tie
+        Call{0x1234'fff0, 16, 0}, // one MOV ties
+        Call{0x1000, -4096, 0}, // zero needs just one MOV
+        Call{0x8, -16, 3}, // subtraction wraps
+        Call{0xffff'ffff'ffff'fffcULL, -4, 3}, // return address wraps
+        Call{0xab00'0071'1234'5678ULL, 128, 3}, // high byte survives TBI
+    };
+    Runner runner;
+    for (const auto& c : cases) {
+        const auto bl =
+            0x9400'0000U | (static_cast<std::uint32_t>(c.displacement / 4) & 0x03ff'ffffU);
+        const auto target = c.address + static_cast<std::uint64_t>(c.displacement);
+        for (const auto mode :
+            {v2::UnitMode::linked, v2::UnitMode::unlinked, v2::UnitMode::tracked}) {
+            auto cpu = state();
+            cpu.pc = c.address;
+            cpu.nzcv = 0xf000'0000U;
+            cpu.tbi_enabled = true;
+            const auto result = runner.run({bl}, cpu, mode, c.address);
+            require(result.retired == 1 && result.event == Event::continued);
+            require(cpu.pc == target && cpu.registers[30] == c.address + 4);
+            require(cpu.nzcv == 0xf000'0000U);
+            v2::UnitBuilder unit{c.address, 1, true, mode};
+            v2::lower_unit(unit, std::array{bl});
+            v2::UnitBuilder absolute{c.address, 1, true, mode};
+            absolute.load_constant(v2::host_link, c.address + 4);
+            absolute.link_exit(v2::ExitKind::end, 0, target);
+            absolute.finish();
+            require(unit.ok() && absolute.ok() && unit.here() + c.saved == absolute.here());
+            if (c.saved == 0)
+                require(std::ranges::equal(unit.words(), absolute.words()));
+        }
+    }
+}
+
+/* The patched path must set LR too. A step stops at the target even if
+ * a dispatch would follow the patch into its SVC. */
+void a_short_call_can_be_linked_unlinked_and_relinked() {
+    constexpr std::uint64_t pc = 0x71'1234'5678ULL;
+    constexpr auto callee = pc + 4 + 0x1234;
+    Runner runner;
+    v2::UnitBuilder source{pc, 2};
+    v2::lower_unit(source, std::array{0x9100'0400U, 0x9400'048dU}); // add x0, x0, #1; bl
+    v2::UnitBuilder target{callee, 1};
+    target.exit(v2::ExitKind::system_call, 0);
+    target.finish();
+    require(source.ok() && target.ok());
+    const auto caller = v2::install(runner.arena, source, 0);
+    const auto svc = v2::install(runner.arena, target, 0);
+    require(caller.status == v2::InstallStatus::installed &&
+        svc.status == v2::InstallStatus::installed);
+    const auto patch = std::ranges::find(source.words(), v2::site_nop);
+    require(patch != source.words().end());
+    const auto* site =
+        static_cast<const std::uint32_t*>(caller.code) + (patch - source.words().begin());
+    const auto bytes =
+        reinterpret_cast<std::uintptr_t>(svc.code) - reinterpret_cast<std::uintptr_t>(site);
+    require(bytes < v2::branch_reach && bytes % 4 == 0);
+    const auto jump = v2::site_branch | static_cast<std::uint32_t>(bytes / 4);
+    arm64::jit::detail::PatchedPageSet patched;
+    for (bool linked : {false, true, false, true}) {
+        require(runner.arena.patch_word(
+            const_cast<std::uint32_t*>(site), linked ? jump : v2::site_nop, patched));
+        for (bool step : {false, true}) {
+            auto cpu = state();
+            cpu.pc = pc;
+            runner.context.site = nullptr;
+            const auto [event, retired] = arm64::unpack_jit_result(
+                v2::enter(cpu, *runner.tlb, runner.context, caller.code, 2, step));
+            const bool ran = linked && !step;
+            require(event == (ran ? Event::system_call : Event::continued));
+            require(retired == (ran ? 3U : 2U) && cpu.pc == (ran ? callee + 4 : callee));
+            require(cpu.registers[0] == 0x1001 && cpu.registers[30] == pc + 8);
+            if (!linked)
+                require(runner.context.site == site);
+        }
+    }
+}
+
+/* The taken paths report their own patch sites even when the fall-through
+ * site that holds the high part of their targets is already linked. */
+void direct_exits_share_only_the_high_part_of_their_targets() {
+    constexpr std::array words{0xb400'0800U, 0xb400'1001U, 0x1400'00c0U};
+    constexpr std::array offsets{0x100U, 0x204U, 0x308U};
+    Runner runner;
+    for (const auto pc : {0x71'1234'1000ULL, 0x71'1234'fcf8ULL, 0x71'1234'fe00ULL,
+             0x71'1234'ff00ULL, 0xab00'0071'1234'1000ULL, 0xffff'ffff'ffff'ff00ULL}) {
+        v2::UnitBuilder source{pc, words.size()};
+        v2::lower_unit(source, words);
+        require(source.ok());
+        if (pc == 0x71'1234'1000ULL) {
+            const auto high = v2::encode::movk(v2::scratch0, 0x71U, 2);
+            require(std::ranges::count(source.words(), high) == 2,
+                "one shared upper part for all exits, one for the budget");
+        }
+        const auto code = v2::install(runner.arena, source, 0);
+        require(code.status == v2::InstallStatus::installed);
+        const auto* start = static_cast<const std::uint32_t*>(code.code);
+        std::array<const void*, 3> sites{};
+        for (unsigned path : {2U, 0U, 1U}) {
+            auto cpu = state();
+            cpu.pc = pc;
+            cpu.nzcv = 0xf000'0000U;
+            if (path < 2)
+                cpu.registers[path] = 0;
+            runner.context.site = nullptr;
+            const auto [event, retired] = arm64::unpack_jit_result(
+                v2::enter(cpu, *runner.tlb, runner.context, code.code, 3, false));
+            require(event == Event::continued && retired == path + 1);
+            require(cpu.pc == pc + offsets[path] && cpu.nzcv == 0xf000'0000U);
+            const auto* site = static_cast<const std::uint32_t*>(runner.context.site);
+            require(site >= start && site < start + source.words().size() && *site == v2::site_nop);
+            sites[path] = site;
+            if (path == 2) {
+                v2::UnitBuilder next{cpu.pc, 1};
+                next.exit(v2::ExitKind::system_call, 0);
+                next.finish();
+                const auto installed = v2::install(runner.arena, next, 0);
+                require(installed.status == v2::InstallStatus::installed);
+                const auto bytes = reinterpret_cast<std::uintptr_t>(installed.code) -
+                    reinterpret_cast<std::uintptr_t>(site);
+                require(bytes < v2::branch_reach && bytes % 4 == 0);
+                arm64::jit::detail::PatchedPageSet patched;
+                require(runner.arena.patch_word(const_cast<std::uint32_t*>(site),
+                    v2::site_branch | static_cast<std::uint32_t>(bytes / 4), patched));
+            }
+        }
+        require(sites[0] != sites[1] && sites[1] != sites[2] && sites[0] != sites[2]);
+    }
 }
 
 /* A direct branch to a target as far as the encoding reaches is no
@@ -1991,7 +2407,9 @@ int main() {
     these_words_are_left_to_the_legacy_backend();
     a_unit_ends_at_a_branch_and_before_a_word_that_is_not_lowered();
     a_unit_goes_on_past_conditional_branches_up_to_the_sixth();
+    superblock_fetches_stop_at_the_last_page_needed();
     a_unit_pays_for_one_alignment_test_through_sp();
+    sp_alignment_survives_only_aligned_immediate_writeback();
     the_densest_units_fit_every_bound_the_straddle_stores_them_in();
     a_straddle_is_lowered_only_for_the_plan_of_its_own_unit();
     each_straddle_span_has_an_entry_of_the_thunk_of_its_own();
@@ -2009,12 +2427,18 @@ int main() {
     register_31_is_the_zero_register_or_the_stack_pointer_by_form();
     the_guest_registers_of_the_frame_are_read_and_written_in_place();
     register_moves_use_the_frame_transfers_directly();
+    narrow_moves_zero_extend_the_frame_value();
     a_conditional_compare_immediate_is_no_register();
     register_conditional_compare_reads_both_produced_operands();
     the_link_register_is_written_after_the_target_is_read();
     conditional_branches_leave_by_the_exit_their_condition_picks();
     an_unlinked_unit_leaves_as_a_linked_one_does_with_nothing_to_patch();
     pc_relative_words_and_branch_targets_are_computed_at_the_unit();
+    adrp_and_an_in_place_add_materialize_one_address();
+    inert_hints_retire_without_host_words();
+    a_direct_call_uses_its_return_address_only_for_a_shorter_exit();
+    direct_exits_share_only_the_high_part_of_their_targets();
+    a_short_call_can_be_linked_unlinked_and_relinked();
     a_far_direct_target_adds_no_displacement_of_its_own();
     the_callers_callee_saved_vector_registers_survive_a_unit_with_vectors();
     the_thread_register_and_the_constant_registers_are_read_in_place();

@@ -27,10 +27,9 @@ static_assert(slab_bytes <= std::size_t{128} * 1024 * 1024,
 /* The code every slab of a v2 arena begins with: the exits of units. */
 [[nodiscard]] std::span<const std::uint32_t> thunk_words() noexcept;
 
-/* The side record of a cold stub of a memory access (the stub is three words
- * of the unit: it names its record's number and leaves for the thunk's
- * mem_slow entry, which finds the record by that number in the arena's
- * table). The thunk reads `pc` and `refund`. */
+/* A memory access's side record. A cold stub passes its number to the
+ * thunk in two or three words, with the short form selecting the high
+ * half by its branch target. The thunk reads `pc` and `refund`. */
 struct MemSite final {
     /* The guest PC of the instruction. */
     std::uint64_t pc{};

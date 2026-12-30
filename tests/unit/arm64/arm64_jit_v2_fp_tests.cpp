@@ -1855,14 +1855,15 @@ void the_window_ends_with_the_run_the_vcpu_and_the_cache() {
  * units it held: the next dispatch, of a unit compiled after the recycling,
  * sets up nothing until a unit that holds the vectors is entered. */
 void a_recycled_cache_ends_the_window() {
-    /* The arena recycles after a fixed number of units, which a period of
-	 * seven leaves to fall on an integer unit. */
-    constexpr unsigned repeats = 180;
-    constexpr unsigned period = 7;
+    /* A fixed cadence can put every arena reset on a vector unit.
+     * Vary the gap inside the window so only recycling can make
+     * the next integer unit cold. */
+    constexpr unsigned repeats = 150;
     std::vector<std::uint32_t> words;
     for (unsigned repeat = 0; repeat < repeats; ++repeat) {
         words.insert(words.end(), {mov_v0_v1, branch_next});
-        for (unsigned index = 1; index < period; ++index)
+        const auto integers = 1U + repeat % (vector_window - 1U);
+        for (unsigned index = 0; index < integers; ++index)
             words.insert(words.end(), {add_x0_one, branch_next});
     }
     words.push_back(svc);
@@ -1872,17 +1873,16 @@ void a_recycled_cache_ends_the_window() {
     driver.begin(machine, cpu);
     bool warm = false;
     std::size_t recycled_integer_units = 0;
-    for (std::size_t block = 0; block < period * repeats + 8; ++block) {
-        const auto unit = (cpu.pc - code_base) / unit_bytes;
-        /* The SVC after the last repeat falls on the period's first place,
-         * and is no unit that holds the vectors. */
-        const bool vectors_unit = unit % period == 0 && unit < period * repeats;
+    for (std::size_t block = 0; block < words.size() / 2 + 8; ++block) {
+        const auto word = (cpu.pc - code_base) / sizeof(std::uint32_t);
+        require(word < words.size());
+        const bool vectors_unit = words[word] == mov_v0_v1;
         const auto set_up = driver.step(cpu);
         if (set_up == no_unit)
             break;
         if (driver.resets != 0) {
             warm = false;
-            recycled_integer_units += !vectors_unit;
+            recycled_integer_units += words[word] == add_x0_one;
         }
         if (vectors_unit)
             warm = true;
@@ -1891,6 +1891,7 @@ void a_recycled_cache_ends_the_window() {
             break;
     }
     driver.end();
+    require(driver.event == Event::system_call);
     require(recycled_integer_units > 1);
 }
 

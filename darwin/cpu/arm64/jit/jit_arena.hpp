@@ -117,6 +117,18 @@ public:
 	[[nodiscard]] Placement placement(std::size_t bytes) const noexcept;
 	[[nodiscard]] void *store(
 		std::span<const std::uint32_t> words) noexcept;
+	/* Resolve the words for their final addresses before publishing any
+	 * of them. The resolver may patch words, but must not change the arena.
+	 * A refusal leaves the space (including a new slab's thunk) unused. */
+	template <class Resolve>
+	[[nodiscard]] void *store(std::span<const std::uint32_t> words,
+		Resolve resolve) noexcept
+	{
+		const auto at = placement(words.size_bytes());
+		if (!at || !resolve(at))
+			return nullptr;
+		return publish(at.code, words);
+	}
 	/* Stores an ordinary cached translation whose translation_key() is
 	 * `key`. Direct literals point at the link table's unique anchor for
 	 * their address space and target key; indirect literals
@@ -186,9 +198,9 @@ private:
 	std::span<const std::uint32_t> thunk_{};
 	std::span<const std::uint32_t> routine_{};
 	std::size_t slab_bytes_{};
-	/* The slabs, counted from the first, whose thunk copy has been written
-	 * since the last reset. */
-	std::size_t slabs_written_{};
+	/* Byte just beyond the last slab given a thunk since reset. Only that
+	 * slab can still take code, and its tail can extend past size_. */
+	std::size_t slab_end_{};
 	/* Where the routine's newest copy of this fill begins: only the slab the
 	 * next block goes to can need it, as used_ only grows until reset(). */
 	static constexpr std::size_t no_routine = static_cast<std::size_t>(-1);
@@ -197,7 +209,14 @@ private:
 	/* The offset the next block of `bytes` takes: the next 16-byte boundary,
 	 * moved past a slab's thunk copy and into the next slab when it would
 	 * not fit. An offset beyond the arena when nothing fits. */
-	[[nodiscard]] std::size_t place(std::size_t bytes) const noexcept;
+	struct Offsets final {
+		std::size_t code;
+		std::size_t slab;
+	};
+	[[nodiscard]] Offsets place(std::size_t bytes) const noexcept;
+	/* Only store() publishes, and only at the placement it just checked. */
+	[[nodiscard]] void *publish(std::byte *destination,
+		std::span<const std::uint32_t> words) noexcept;
 	/* Writes the thunk copy of the slab that holds `offset` when it has none
 	 * yet, in the caller's write window, and returns its offset and bytes
 	 * for the instruction-cache invalidation after the window. */

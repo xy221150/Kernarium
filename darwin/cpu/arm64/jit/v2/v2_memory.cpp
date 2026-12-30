@@ -204,13 +204,6 @@ void track_store(UnitBuilder& unit, std::uint32_t index, unsigned bytes, bool tr
         (t2 << 5U) | rt;
 }
 
-/* LDP/STP x[rt], x[rt2], [x[scratch0]]. */
-[[nodiscard]] constexpr std::uint32_t pair_access(
-    std::uint32_t bits, unsigned rt, unsigned rt2, bool vector) noexcept {
-    return 0x2900'0000U | (vector ? 0x0400'0000U : 0U) | (bits & 0xc040'0000U) | (rt2 << 10U) |
-        (t0 << 5U) | rt;
-}
-
 /* The structure access `word` of the guest on the host address in scratch0:
  * the post-index form becomes the plain one. */
 [[nodiscard]] constexpr std::uint32_t structure_access(std::uint32_t access) noexcept {
@@ -635,6 +628,46 @@ void lower_zero_block(
 
 namespace {
 
+/* scratch0 holds the translated address. A pair in adjacent frame slots
+ * needs just one reload or spill, including x18 next to x23. Frame slots
+ * always hold the full 64 bits, also after a narrow or signed load. */
+void emit_pair_transfer(UnitBuilder& unit, const MemoryForm& form, unsigned scaled) noexcept {
+    const auto access = [&](unsigned first, unsigned second) {
+        unit.emit(0x2900'0000U | (form.vector ? 0x0400'0000U : 0U) |
+            (form.access & 0xc040'0000U) | ((scaled & 0x7fU) << 15U) | (second << 10U) |
+            (t0 << 5U) | first);
+    };
+    if (form.vector) {
+        access(form.rt, form.rt2);
+        return;
+    }
+    if (is_virtual(form.rt) && is_virtual(form.rt2)) {
+        static_assert(guest_slot(29) <= 504);
+        const auto a = guest_slot(form.rt);
+        const auto b = guest_slot(form.rt2);
+        if (a + 8 == b || b + 8 == a) {
+            const auto slot = static_cast<int>(std::min(a, b));
+            if (!form.load)
+                unit.emit(encode::load_pair(t1, t2, 31, slot));
+            access(a < b ? t1 : t2, a < b ? t2 : t1);
+            if (form.load)
+                unit.emit(encode::store_pair(t1, t2, 31, slot));
+            return;
+        }
+    }
+    if (form.load) {
+        access(data_destination(form.rt, t1), data_destination(form.rt2, t2));
+        if (is_virtual(form.rt))
+            unit.store_guest(t1, form.rt);
+        if (is_virtual(form.rt2))
+            unit.store_guest(t2, form.rt2);
+    } else {
+        const auto first = data_source(unit, form.rt, t1);
+        const auto second = data_source(unit, form.rt2, t2);
+        access(first, second);
+    }
+}
+
 /* The access itself, after its probe has left scratch0 the address and
  * scratch2 the delta: what the lowering of an access emits at its resume label,
  * and a straddle's member at its own. */
@@ -646,24 +679,7 @@ void emit_transfer(UnitBuilder& unit, const MemoryForm& form) noexcept {
         unit.emit(structure_access(form.access));
     } else if (form.pair) {
         unit.emit(encode::add_shifted(t0, t0, t2, 0));
-        unsigned first = form.rt;
-        unsigned second = form.rt2;
-        if (!form.vector) {
-            if (form.load) {
-                first = data_destination(form.rt, t1);
-                second = data_destination(form.rt2, t2);
-            } else {
-                first = data_source(unit, form.rt, t1);
-                second = data_source(unit, form.rt2, t2);
-            }
-        }
-        unit.emit(pair_access(form.access, first, second, form.vector));
-        if (form.load && !form.vector) {
-            if (is_virtual(form.rt))
-                unit.store_guest(t1, form.rt);
-            if (is_virtual(form.rt2))
-                unit.store_guest(t2, form.rt2);
-        }
+        emit_pair_transfer(unit, form, 0);
     } else if (form.vector) {
         unit.emit(register_access(form.access, form.rt, true));
     } else if (form.load) {
@@ -807,14 +823,6 @@ namespace {
     return 0x3800'0000U | common | (static_cast<std::uint32_t>(offset) << 12U);
 }
 
-/* LDP/STP x[rt], x[rt2], [x[scratch0], #offset]. */
-[[nodiscard]] constexpr std::uint32_t pair_offset_access(std::uint32_t bits, unsigned rt,
-    unsigned rt2, bool vector, std::int64_t offset, unsigned size) noexcept {
-    return 0x2900'0000U | (vector ? 0x0400'0000U : 0U) | (bits & 0xc040'0000U) |
-        ((static_cast<std::uint32_t>(offset / size) & 0x7fU) << 15U) | (rt2 << 10U) | (t0 << 5U) |
-        rt;
-}
-
 } // namespace
 
 std::size_t run_length(std::span<const RunMember> members) noexcept {
@@ -892,24 +900,7 @@ std::optional<RunStraddle> lower_run(
             return std::nullopt;
         }
         if (form.pair) {
-            unsigned one = form.rt;
-            unsigned two = form.rt2;
-            if (!form.vector) {
-                if (form.load) {
-                    one = data_destination(form.rt, t1);
-                    two = data_destination(form.rt2, t2);
-                } else {
-                    one = data_source(unit, form.rt, t1);
-                    two = data_source(unit, form.rt2, t2);
-                }
-            }
-            unit.emit(pair_offset_access(form.access, one, two, form.vector, offset, form.bytes));
-            if (form.load && !form.vector) {
-                if (is_virtual(form.rt))
-                    unit.store_guest(t1, form.rt);
-                if (is_virtual(form.rt2))
-                    unit.store_guest(t2, form.rt2);
-            }
+            emit_pair_transfer(unit, form, static_cast<unsigned>(offset / form.bytes));
         } else if (form.vector) {
             unit.emit(offset_access(form.access, form.rt, true, offset, form.bytes));
         } else if (form.load) {

@@ -419,6 +419,53 @@ void a_changed_target_is_recompiled_and_its_source_unlinked()
 	require(script[3].dispatches == 1 && script[3].x0 == 12);
 }
 
+/* The final B emits the MOVK shared by both taken CBZ exits. Train it
+ * first, then replace each target on its own page while its siblings
+ * stay linked. Each exit owes a different refund. */
+void three_direct_exits_survive_independent_target_changes()
+{
+	Image image;
+	image.put(0, {0xb400'8001U, // cbz x1, first target
+		      0xb400'ffe2U, // cbz x2, second target
+		      branch_to(at(8), at(3 * page))});
+	std::array values{1U, 2U, 4U};
+	for (unsigned path = 0; path < values.size(); ++path)
+		image.put((path + 1) * page, {add_x0(values[path]), svc});
+	Machine machine{next_generation++, image.words, data_pages, true, 4};
+	auto executor = make_executor();
+	const auto traverse = [&](unsigned path) {
+		auto cpu = from_start();
+		cpu.registers[1] = path != 0;
+		cpu.registers[2] = path != 1;
+		cpu.nzcv = 0x9000'0000U;
+		const auto result = checked_step(executor, machine, cpu);
+		require(result.event == Event::system_call && result.x0 == values[path]);
+		require(result.pc == at((path + 1) * page + 8) && result.cpu.nzcv == 0x9000'0000U);
+		require(result.executed == path + 3 && result.counts.retired == result.executed);
+		return result.counts;
+	};
+	const auto linked = [&](unsigned path) {
+		const auto counters = traverse(path);
+		require(counters.dispatches == 1 && counters.units == 0 && counters.links == 0);
+		return counters;
+	};
+	for (const auto path : {2U, 0U, 1U}) {
+		const auto cold = traverse(path);
+		require(cold.dispatches == 2 && cold.links == 1 && cold.units == (path == 2 ? 2U : 1U));
+		linked(path);
+	}
+	for (const auto path : {2U, 0U, 1U}) {
+		values[path] += 8;
+		change_code(machine.generation(), at((path + 1) * page), add_x0(values[path]));
+		const auto sibling = linked((path + 1) % 3);
+		require(sibling.ranged_passes == 1 && sibling.units_retired == 1 && sibling.link_wipes == 0);
+		linked((path + 2) % 3);
+		const auto changed = traverse(path);
+		require(changed.dispatches == 2 && changed.units == 1 && changed.links == 1);
+		linked(path);
+	}
+}
+
 /* A unit on a page that changed, whose own words did not, is retired as well:
  * the branches that went to it are restored, the ones it held are not written
  * to, and it is compiled again at the lookup that finds it dead, and linked
@@ -628,6 +675,25 @@ void a_store_free_unit_trains_an_indirect_target_that_stores()
 	require(cold.counts.indirect_misses == 1 &&
 		cold.counts.indirect_trains == 1);
 	require(warm.counts.indirect_misses == 0 && warm.dispatches == 1);
+}
+
+/* The first insertion is refused. Its retry is the first unit of a fresh
+ * cache, and the miss it leaves must train the new context immediately. */
+void the_first_indirect_miss_after_a_recycle_trains_the_new_context()
+{
+	Machine machine{next_generation++, {branch_register(3), add_x0(1), svc}};
+	auto executor = make_with({.v2_refuse_first_insert = true});
+	auto cpu = from_start();
+	cpu.registers[3] = at(4);
+	const auto first = checked_step(executor, machine, cpu);
+	require(first.counts.unit_pool_resets == 1 && first.counts.placed_after_recycle == 1);
+	require(first.counts.indirect_misses == 1 && first.counts.indirect_trains == 1,
+		"the first miss after a cache recycle lost its target");
+
+	cpu = from_start();
+	cpu.registers[3] = at(4);
+	const auto warm = checked_step(executor, machine, cpu);
+	require(warm.dispatches == 1 && warm.counts.indirect_misses == 0 && warm.x0 == 1);
 }
 
 /* A site is linked only to a unit of its own mode: a guest whose top-byte
@@ -1323,6 +1389,7 @@ int main(int argc, char **argv)
 	ROW(a_loop_of_linked_units_returns_after_four_thousand_ninety_six);
 	ROW(a_pool_of_one_edge_refuses_the_second_link_and_the_dispatcher_resets);
 	ROW(a_changed_target_is_recompiled_and_its_source_unlinked);
+	ROW(three_direct_exits_survive_independent_target_changes);
 	ROW(a_unit_on_a_changed_page_with_its_own_words_unchanged_is_recompiled);
 	ROW(a_unit_that_needs_the_fp_state_is_linked_and_leaves_at_its_entry_without_it);
 	ROW(a_chain_with_the_vectors_links_through_an_integer_unit_into_a_vector_unit);
@@ -1330,6 +1397,7 @@ int main(int argc, char **argv)
 	ROW(a_loop_whose_unit_holds_fp_words_after_its_exit_is_linked);
 	ROW(a_store_free_unit_is_linked_to_a_unit_that_stores);
 	ROW(a_store_free_unit_trains_an_indirect_target_that_stores);
+	ROW(the_first_indirect_miss_after_a_recycle_trains_the_new_context);
 	ROW(a_site_is_not_linked_to_a_unit_of_another_mode);
 	ROW(a_return_to_a_rewritten_target_runs_the_new_code);
 	ROW(a_guest_that_rewrites_its_code_and_publishes_it_runs_the_new_code);

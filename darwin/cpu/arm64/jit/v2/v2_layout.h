@@ -89,6 +89,8 @@
 #define UML_V2_MOPS_WRITE_MISS 5
 #define UML_V2_MOPS_OVERSIZE 6
 #define UML_V2_MOPS_SITE_BIT 63
+/* High halves accepted by the two-word memory stubs, including zero. */
+#define UML_V2_SITE_BANKS 32
 /* The bit of the number that a straddle member's probe passes to the slow path
  * (v2_trampolines.S: Lv2_straddle_miss) in place of one: the rest is the offset
  * of the word its call returns to, from the arena's base. */

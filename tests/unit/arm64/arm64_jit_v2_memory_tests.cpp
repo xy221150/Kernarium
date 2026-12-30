@@ -11,6 +11,7 @@
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
 #include "cpu/arm64/jit/v2/v2_memory.hpp"
 
+#include <algorithm>
 #include <cstring>
 
 using namespace uml::emulator::tests;
@@ -64,6 +65,46 @@ void grouped_memory_writes_advertise_each_store_index() {
                 require(unit.store_mask() == 0b00110U,
                     "grouped memory mask lost a store or included a non-store");
             }
+        }
+    }
+}
+
+/* x18 and x23 are neighbours in the frame, as are x23 through x29.
+ * Exercise both orders, a run that straddles a page, and the high half
+ * of each destination after a 32-bit load. */
+void consecutive_frame_slots_use_one_pair_transfer() {
+    for (const auto size : {4U, 8U}) {
+        const auto store = size == 8U ? 0xa900'0000U : 0x2900'0000U;
+        const auto load = store | 0x0040'0000U;
+        const std::vector<std::uint32_t> words{
+            store | (23U << 10) | 18U,
+            store | (8U << 15) | (27U << 10) | 28U,
+            load | (25U << 10) | 24U,
+            load | (8U << 15) | (28U << 10) | 29U,
+            svc,
+        };
+        v2::UnitBuilder unit{code_base, words.size()};
+        v2::lower_unit(unit, words);
+        require(unit.ok());
+        const auto pair = v2::encode::load_pair(
+            v2::scratch1, v2::scratch2, 31, v2::guest_slot(18));
+        require(std::ranges::count(unit.words(), pair) == 2,
+            "both the group and its cross-page path should load one frame pair");
+        for (const auto offset : {0x100U, static_cast<unsigned>(page) - 2 * size}) {
+            auto cpu = initial_state();
+            cpu.registers[0] = data_base + offset;
+            cpu.registers[18] = 0x9876'5432'0000'0012ULL;
+            cpu.registers[23] = 0x2345'6789'0000'0017ULL;
+            cpu.registers[27] = 0xa5a5'0000'0000'001bULL;
+            cpu.registers[28] = 0xbaba'0000'0000'001cULL;
+            const auto result = compare_case(words, cpu);
+            require(result.v2.event == Event::system_call);
+            const auto mask = size == 8U ? ~std::uint64_t{0} : 0xffff'ffffU;
+            const auto &regs = result.v2.cpu.registers;
+            require(regs[24] == (cpu.registers[18] & mask));
+            require(regs[25] == (cpu.registers[23] & mask));
+            require(regs[29] == (cpu.registers[28] & mask));
+            require(regs[28] == (cpu.registers[27] & mask));
         }
     }
 }
@@ -1830,6 +1871,7 @@ int main(int argc, char** argv) {
     ROW(every_addressing_mode_matches_the_legacy_backend);
     ROW(comparison_flags_survive_both_paths_to_a_conditional_select);
     ROW(grouped_memory_writes_advertise_each_store_index);
+    ROW(consecutive_frame_slots_use_one_pair_transfer);
     ROW(cross_page_accesses_match_the_gadget_reference);
     ROW(a_store_to_an_unmapped_page_faults_with_the_instruction_not_retired);
     ROW(a_full_arena_drops_its_stubs_and_the_next_units_refill);

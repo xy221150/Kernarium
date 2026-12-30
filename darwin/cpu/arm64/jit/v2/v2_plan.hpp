@@ -78,19 +78,32 @@ enum class Kind : std::uint8_t {
 struct Decoded final {
 	Kind kind;
 	Shape shape;
-	/* The access, for Kind::memory. */
-	MemoryForm memory{};
-	/* The word, for Kind::fp_data. */
-	FpForm fp{};
-	/* The word, for Kind::system and Kind::system_end. */
-	SystemForm system{};
-	/* The word, for Kind::cssc. */
-	CsscForm cssc{};
-	/* The word that stands for this one, where the decode rewrote it. */
+	/* The active payload follows kind. A streaming_data word without
+	 * a row is a plain SIMD/FP operation in streaming mode. */
+	union {
+		const ::uml::cpu::arm64::detail::SmeEncoding *sme_row;
+		MemoryForm memory;
+		FpForm fp;
+		SystemForm system;
+		CsscForm cssc;
+	};
 	std::uint32_t equivalent{};
-	const ::uml::cpu::arm64::detail::SmeEncoding *sme_row{};
+
+	constexpr Decoded(Kind kind, Shape shape,
+		const ::uml::cpu::arm64::detail::SmeEncoding *row = nullptr,
+		std::uint32_t equivalent = 0) noexcept
+		: kind{kind}, shape{shape}, sme_row{row}, equivalent{equivalent} {}
+	constexpr Decoded(Kind kind, Shape shape, MemoryForm form) noexcept
+		: kind{kind}, shape{shape}, memory{form} {}
+	constexpr Decoded(Kind kind, Shape shape, SystemForm form) noexcept
+		: kind{kind}, shape{shape}, system{form} {}
+	constexpr Decoded(Kind kind, Shape shape, FpForm form) noexcept
+		: kind{kind}, shape{shape}, fp{form} {}
+	constexpr Decoded(Kind kind, Shape shape, CsscForm form) noexcept
+		: kind{kind}, shape{shape}, cssc{form} {}
 };
 
+static_assert(std::is_trivially_copyable_v<Decoded>);
 } // namespace plan
 
 /*
