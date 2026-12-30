@@ -38,6 +38,7 @@ LinkFrameRate PresentPacer::wake(
     count_ = 0;
     /* The evidence and the last change are those of the burst before. */
     changedAt_.reset();
+    earlyRiseAvailable_ = true;
     remember(now, guestFrames);
     rate_ = rateForCeiling(ceiling);
     lastPresent_ = now;
@@ -126,6 +127,27 @@ void PresentPacer::remember(double now, std::uint64_t guestFrames) noexcept
     ++count_;
 }
 
+bool PresentPacer::fastRun() const noexcept
+{
+    /* Five ticks at 60 Hz carry seven or eight frames at 90 Hz. A single
+     * catch-up tick adds at most one to a steady five. Check both halves
+     * separately, and exclude a slow link carrying several ticks' work. */
+    constexpr std::size_t ticks = 5;
+    constexpr unsigned frames = 7;
+    if (count_ <= 2 * ticks)
+        return false;
+    const auto sample = [&](std::size_t back) {
+        return samples_[(first_ + count_ - 1U - back) % capacity];
+    };
+    const auto fast = [](Sample start, Sample end) {
+        const double span = end.time - start.time;
+        return end.frames - start.frames >= frames && span > 0.0 &&
+            span * rangeFor(120).minimum <= frames;
+    };
+    const Sample middle = sample(ticks);
+    return fast(middle, sample(0)) && fast(sample(2 * ticks), middle);
+}
+
 std::optional<double> PresentPacer::framesPerSecond(
     double now, double window, double minimumSpan) const noexcept
 {
@@ -166,7 +188,16 @@ PresentPacer::Decision PresentPacer::tick(
      * is under the rise one by more than the measure's frame. */
     const auto rise = framesPerSecond(
         now, parameters_.riseWindowSeconds, parameters_.riseMinimumSpanSeconds);
-    if (rise && *rise >= parameters_.riseToHigh) {
+    /* Only accelerate out of a slow scene: a steady 60 can be a tick's
+     * count short at the window boundary. Leave that case and the rates
+     * near the ordinary threshold to the full window. */
+    const bool confirmed = rise && *rise >= parameters_.riseToHigh;
+    const bool early = rate_ == 60 && earlyRiseAvailable_ && rise &&
+        (60.0 - *rise) * parameters_.riseWindowSeconds > parameters_.framesCountedPerTick &&
+        fastRun();
+    if (confirmed)
+        earlyRiseAvailable_ = true;
+    if (confirmed || early) {
         next = 120;
     } else if (rate_ == 120 && (!rise || *rise < parameters_.fallFromHigh)) {
         if (const auto fall = framesPerSecond(
@@ -189,6 +220,10 @@ PresentPacer::Decision PresentPacer::tick(
     if (next > cap)
         next = cap;
     if (next != rate_) {
+        /* Spend the early rise only when it happens. A repeating short
+         * burst must not make the link climb again at every dwell. */
+        if (early)
+            earlyRiseAvailable_ = false;
         rate_ = next;
         decision.range = rangeFor(next);
     }

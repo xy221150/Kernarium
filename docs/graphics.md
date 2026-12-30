@@ -92,7 +92,11 @@ guest Mesa -> Virtio-GPU/Virgl -> vhost-user -> virglrenderer
   The [device](../darwin/device/gpu/README.md#scanout-of-a-busy-texture)
   owns the retry policy. iOS presents on guest flush at 60 Hz,
   or display-link paced at 120 Hz when granted (`present_pacer.hpp`,
-  [Display refresh rate](../Kernarium/README.md#display-refresh-rate)). VNC is
+  [Display refresh rate](../Kernarium/README.md#display-refresh-rate)).
+  A newer scanout can replace the one claimed before the drawable wait
+  when its size, colour and format still fit. A pending rotation or
+  drawable resize keeps its own redraw. A frame claimed for drawing only
+  counts as dropped if the draw actually discards it. VNC is
   a macOS diagnostic consumer with asynchronous readback when connected;
   `frame_tap.hpp` mirrors frames for Picture in Picture. Guests cannot
   distinguish presented frames from discarded ones.

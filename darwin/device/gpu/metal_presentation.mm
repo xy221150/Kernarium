@@ -8,6 +8,7 @@
 #include "frame_tap_registry.hpp"
 #include "metal_readback.hpp"
 #include "metal_scanout_shader.hpp"
+#include "onscreen_intervals.hpp"
 #include "platform/apple/dispatch_queue_wait.hpp"
 
 #if UML_GPU_VNC_STARTUP_TESTING
@@ -221,6 +222,19 @@ struct MetalPresentationState final :
         return true;
     }
 
+    /* Drops count direct scanouts, as guestFrames counts direct attempts.
+     * CPU updates can displace a scanout but do not add another attempt,
+     * even when they are readbacks of a refused scanout. A draw owns its
+     * claim until it replaces, retries or submits it. With presentationMutex held. */
+    bool replaceContentLocked(bool directScanout) noexcept {
+        ++latestContentGeneration;
+        ++latestPresentationGeneration;
+        const bool dropped = std::exchange(unclaimedScanout, directScanout);
+        if (dropped)
+            droppedFrames.fetch_add(1, std::memory_order_relaxed);
+        return dropped;
+    }
+
     /* With presentationMutex held. */
     void publishCpuFrameLocked(const FrameDescription* description) noexcept
     {
@@ -237,8 +251,7 @@ struct MetalPresentationState final :
         }
         latestTexture = nil;
         latestIsCpu = true;
-        ++latestContentGeneration;
-        ++latestPresentationGeneration;
+        replaceContentLocked(false);
     }
 
     /* With presentationMutex held. The mirror's textures of the CPU
@@ -1290,8 +1303,7 @@ struct MetalPresentationState final :
                      * own: the description of the frame before is not its,
                      * and a reader of the blank frame sees sRGB. */
                     latestCpuColour = FrameColour::srgb;
-                    ++latestContentGeneration;
-                    ++latestPresentationGeneration;
+                    replaceContentLocked(false);
                 }
                 if (shouldRequestRedraw)
                     requestRedraw();
@@ -1341,8 +1353,6 @@ struct MetalPresentationState final :
             bool superseded = false;
             {
                 std::lock_guard lock(presentationMutex);
-                superseded = latestContentGeneration >
-                    presentedContentGeneration;
                 latestTexture = texture;
                 latestSampling = *sampling;
                 latestScanout = scanout;
@@ -1353,11 +1363,8 @@ struct MetalPresentationState final :
                  * uploads all of it, so the next one makes a new texture. */
                 fallbackTexture = nil;
                 releaseTapCpuTexturesLocked();
-                ++latestContentGeneration;
-                ++latestPresentationGeneration;
+                superseded = replaceContentLocked(true);
             }
-            if (superseded)
-                droppedFrames.fetch_add(1, std::memory_order_relaxed);
             if (!directPathReported.exchange(true, std::memory_order_relaxed)) {
                 std::fputs(
                     "Native display: direct Metal texture presentation\n",
@@ -1376,15 +1383,12 @@ struct MetalPresentationState final :
         }
     }
 
-    void finishPresentation(
-        std::uint64_t contentGeneration,
-        std::uint64_t presentationGeneration) noexcept
-    {
+    void finishPresentation(std::uint64_t presentationGeneration, bool droppedScanout) noexcept {
         bool pending = false;
         {
             std::lock_guard lock(presentationMutex);
-            presentedContentGeneration = std::max(
-                presentedContentGeneration, contentGeneration);
+            if (droppedScanout)
+                droppedFrames.fetch_add(1, std::memory_order_relaxed);
             presentedPresentationGeneration = std::max(
                 presentedPresentationGeneration, presentationGeneration);
             flight.release();
@@ -1710,6 +1714,8 @@ struct MetalPresentationState final :
         @autoreleasepool {
             std::uint64_t contentGeneration = 0;
             std::uint64_t presentationGeneration = 0;
+            std::uint64_t offeredAtClaim = 0;
+            bool claimedScanout = false;
             std::optional<ScanoutSampling> activeSampling;
             DisplayRotation activeRotation = DisplayRotation::upright;
             bool useCpu = false;
@@ -1737,6 +1743,7 @@ struct MetalPresentationState final :
                     activeRotation = displayRotation;
                     useCpu = latestIsCpu;
                     if (!useCpu) {
+                        offeredAtClaim = offeredFrames.load(std::memory_order_relaxed);
                         activeColour = frameColour(latestScanout.description);
                         tenBitAllowed = latestScanout.tenBitAllowed;
                     }
@@ -1773,6 +1780,7 @@ struct MetalPresentationState final :
                     }
                     if (!flight.claim())
                         return DrawResult::done;
+                    claimedScanout = std::exchange(unclaimedScanout, false);
                 }
                 /* The drawable takes the layer's colour space and pixel
                  * format as it asks for them (tagLayerColour,
@@ -1800,9 +1808,41 @@ struct MetalPresentationState final :
                      * this one again. A caller that has no next frame to wait
                      * for draws it again itself (the result). */
                     std::lock_guard lock(presentationMutex);
+                    if (claimedScanout) {
+                        if (contentGeneration == latestContentGeneration)
+                            unclaimedScanout = true;
+                        else
+                            droppedFrames.fetch_add(1, std::memory_order_relaxed);
+                    }
                     flight.release();
                     return DrawOutcome {
                         DrawResult::unavailable, acquireSeconds, presentationGeneration};
+                }
+                /* A guest can finish another frame while the layer holds the
+                 * UI thread. Use the newest texture and crop on this drawable
+                 * if its format and colour still fit. Never wait for a writer
+                 * or consume a redraw owed for a rotation or size change:
+                 * those advance the presentation alone, unlike a scanout. */
+                if (!useCpu && offeredFrames.load(std::memory_order_acquire) != offeredAtClaim) {
+                    id<MTLTexture> replacement = nil;
+                    std::unique_lock lock(presentationMutex, std::try_to_lock);
+                    if (lock && !latestIsCpu && latestTexture != nil && contentWidth == cpuWidth &&
+                        contentHeight == cpuHeight && latestContentGeneration > contentGeneration &&
+                        latestPresentationGeneration - presentationGeneration ==
+                            latestContentGeneration - contentGeneration &&
+                        latestSampling.content == activeSampling->content &&
+                        latestScanout.tenBitAllowed == tenBitAllowed &&
+                        frameColour(latestScanout.description) == activeColour &&
+                        latestTexture.pixelFormat == sourceTexture.pixelFormat) {
+                        replacement = latestTexture;
+                        activeSampling = latestSampling;
+                        if (claimedScanout)
+                            droppedFrames.fetch_add(1, std::memory_order_relaxed);
+                        claimedScanout = std::exchange(unclaimedScanout, false);
+                        presentationGeneration = latestPresentationGeneration;
+                        lock.unlock();
+                        sourceTexture = replacement;
+                    }
                 }
                 /* A drawable in hand is drawn into, whatever the request
                  * cost: the view's pass, or one made from the drawable. */
@@ -1825,8 +1865,7 @@ struct MetalPresentationState final :
                             contentHeight == cpuHeight;
                     }
                     if (!current) {
-                        finishPresentation(
-                            contentGeneration, presentationGeneration);
+                        finishPresentation(presentationGeneration, claimedScanout);
                         return DrawResult::done;
                     }
                 }
@@ -1844,8 +1883,7 @@ struct MetalPresentationState final :
                         static_cast<double>(presented.width),
                         static_cast<double>(presented.height));
                     if (fitted.width <= 0.0 || fitted.height <= 0.0) {
-                        finishPresentation(
-                            contentGeneration, presentationGeneration);
+                        finishPresentation(presentationGeneration, claimedScanout);
                         return DrawResult::done;
                     }
                     viewport = {
@@ -1859,8 +1897,7 @@ struct MetalPresentationState final :
                 }
                 id<MTLCommandBuffer> buffer = [commandQueue commandBuffer];
                 if (buffer == nil) {
-                    finishPresentation(
-                        contentGeneration, presentationGeneration);
+                    finishPresentation(presentationGeneration, claimedScanout);
                     return DrawResult::done;
                 }
                 pass.colorAttachments[0].loadAction = MTLLoadActionClear;
@@ -1868,8 +1905,7 @@ struct MetalPresentationState final :
                 id<MTLRenderCommandEncoder> encoder =
                     [buffer renderCommandEncoderWithDescriptor:pass];
                 if (encoder == nil) {
-                    finishPresentation(
-                        contentGeneration, presentationGeneration);
+                    finishPresentation(presentationGeneration, claimedScanout);
                     return DrawResult::done;
                 }
                 if (drawSource) {
@@ -1899,7 +1935,7 @@ struct MetalPresentationState final :
                 if (frameStatisticsInterval() > 0.0) {
                     auto shown = shared_from_this();
                     [drawable addPresentedHandler:^(id<MTLDrawable> presented) {
-                        shown->notePresented(presented.presentedTime);
+                      shown->onscreen.note(presented.presentedTime);
                     }];
                 }
 #endif
@@ -1907,14 +1943,12 @@ struct MetalPresentationState final :
                 [buffer addCompletedHandler:^(id<MTLCommandBuffer>) {
                     state->presentedFrames.fetch_add(
                         1, std::memory_order_relaxed);
-                    state->finishPresentation(
-                        contentGeneration, presentationGeneration);
+                    state->finishPresentation(presentationGeneration, false);
                 }];
                 /* A stop that gave up on this frame (shutdown()'s bound) has
                  * been told there is none: nothing is committed after it. */
                 if (!running.load(std::memory_order_acquire)) {
-                    finishPresentation(
-                        contentGeneration, presentationGeneration);
+                    finishPresentation(presentationGeneration, claimedScanout);
                     return DrawResult::done;
                 }
                 [buffer commit];
@@ -1924,8 +1958,7 @@ struct MetalPresentationState final :
                     std::fputs("Native Metal display failed\n", stderr);
                 }
                 if (presentationGeneration != 0) {
-                    finishPresentation(
-                        contentGeneration, presentationGeneration);
+                    finishPresentation(presentationGeneration, claimedScanout);
                 }
             }
         }
@@ -1937,53 +1970,21 @@ struct MetalPresentationState final :
      * presentedFrames counts the end of the GPU work. The gaps between shown
      * frames fall in five bins: under 10 ms, 10-14, 14-20, 20-50, 50 or more.
      * Only a run that prints statistics keeps them. */
-    void notePresented(CFTimeInterval shownAt) noexcept
+    OnscreenIntervals onscreen;
+    static void reportOnscreen(const OnscreenIntervals::Window& sample, double seconds) noexcept
     {
-        if (!(shownAt > 0.0)) {
-            onscreenMissed.fetch_add(1, std::memory_order_relaxed);
-            return;
-        }
-        onscreenFrames.fetch_add(1, std::memory_order_relaxed);
-        std::lock_guard lock(onscreenMutex);
-        if (lastShownAt > 0.0) {
-            const double gap = shownAt - lastShownAt;
-            ++onscreenGaps[gap < 0.010 ? 0 : (gap < 0.014 ? 1 : (gap < 0.020 ? 2 : (gap < 0.050 ? 3 : 4)))];
-        }
-        lastShownAt = shownAt;
-    }
-
-    void reportOnscreen(double seconds) noexcept
-    {
-        std::array<std::uint64_t, 5> gaps;
-        {
-            std::lock_guard lock(onscreenMutex);
-            gaps = onscreenGaps;
-            onscreenGaps = {};
-        }
-        const auto shown = onscreenFrames.load(std::memory_order_relaxed);
-        const auto missed = onscreenMissed.load(std::memory_order_relaxed);
-        std::fprintf(
-            stderr,
+        const auto& gaps = sample.gaps;
+        std::fprintf(stderr,
             "Native display onscreen: shown %.1f/s missed %llu/total "
             "shown-gap-ms <10 %llu 10-14 %llu 14-20 %llu 20-50 %llu >=50 %llu "
-            "| totals shown %llu\n",
-            static_cast<double>(shown - reportedOnscreen) / seconds,
-            static_cast<unsigned long long>(missed),
-            static_cast<unsigned long long>(gaps[0]),
-            static_cast<unsigned long long>(gaps[1]),
-            static_cast<unsigned long long>(gaps[2]),
-            static_cast<unsigned long long>(gaps[3]),
-            static_cast<unsigned long long>(gaps[4]),
-            static_cast<unsigned long long>(shown));
-        reportedOnscreen = shown;
+            "| totals shown %llu max-gap-ms %.3f >=100 %llu\n",
+            static_cast<double>(sample.frames) / seconds,
+            static_cast<unsigned long long>(sample.missed),
+            static_cast<unsigned long long>(gaps[0]), static_cast<unsigned long long>(gaps[1]),
+            static_cast<unsigned long long>(gaps[2]), static_cast<unsigned long long>(gaps[3]),
+            static_cast<unsigned long long>(gaps[4]), static_cast<unsigned long long>(sample.shown),
+            sample.longest * 1000.0, static_cast<unsigned long long>(sample.atLeast100Ms));
     }
-
-    std::atomic_uint64_t onscreenFrames {};
-    std::atomic_uint64_t onscreenMissed {};
-    std::mutex onscreenMutex;
-    std::array<std::uint64_t, 5> onscreenGaps {};
-    CFTimeInterval lastShownAt {};
-    std::uint64_t reportedOnscreen {};
 #endif
 
     DisplayStatistics snapshot() const noexcept
@@ -2052,13 +2053,24 @@ struct MetalPresentationState final :
                 previous, now, std::memory_order_relaxed);
             return;
         }
+        if (now <= previous)
+            return;
         const auto span = now - previous;
-        if (static_cast<double>(span) < interval * 1e9 ||
-            !reportedAt.compare_exchange_strong(
+        if (static_cast<double>(span) < interval * 1e9)
+            return;
+        /* A slow console must not let a second reporter race the saved
+         * totals or stall the thread offering the next frame. */
+        std::unique_lock lock(reportMutex, std::try_to_lock);
+        if (!lock || !reportedAt.compare_exchange_strong(
                 previous, now, std::memory_order_relaxed)) {
             return;
         }
         const DisplayStatistics total = snapshot();
+#if TARGET_OS_IOS && !TARGET_OS_SIMULATOR
+        /* Close both windows before either line can block on the console.
+         * A drawable shown during that wait belongs to the next window. */
+        const auto shown = onscreen.take();
+#endif
         const double seconds = static_cast<double>(span) / 1e9;
         const auto guest = total.guestFrames - reportedGuestFrames;
         const auto presented = total.presentedFrames - reportedPresentedFrames;
@@ -2085,7 +2097,7 @@ struct MetalPresentationState final :
             static_cast<unsigned long long>(total.droppedFrames),
             static_cast<unsigned long long>(total.cpuFallbackFrames));
 #if TARGET_OS_IOS && !TARGET_OS_SIMULATOR
-        reportOnscreen(seconds);
+        reportOnscreen(shown, seconds);
 #endif
     }
 
@@ -2140,7 +2152,7 @@ struct MetalPresentationState final :
     std::function<void()> redrawCallback;
     mutable std::mutex presentationMutex;
     std::uint64_t latestContentGeneration {1};
-    std::uint64_t presentedContentGeneration {};
+    bool unclaimedScanout{};
     std::uint64_t latestPresentationGeneration {1};
     std::uint64_t presentedPresentationGeneration {};
     std::uint32_t contentWidth;
@@ -2184,6 +2196,7 @@ struct MetalPresentationState final :
     std::atomic_uint64_t drawableFormatWrites {};
     std::atomic_uint64_t scanoutPasses {};
     std::atomic_uint64_t tenBitPassBuilds {};
+    std::mutex reportMutex;
     std::atomic_uint64_t reportedAt {};
     std::uint64_t reportedGuestFrames {};
     std::uint64_t reportedPresentedFrames {};

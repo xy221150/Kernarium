@@ -14,6 +14,7 @@
 #include "frame_tap.hpp"
 #include "gpu_metal_test_support.hpp"
 #include "metal_presentation.hpp"
+#include "onscreen_intervals.hpp"
 #include "wait_until.hpp"
 
 #import <CoreGraphics/CoreGraphics.h>
@@ -49,13 +50,22 @@ using uml::gpu::ScanoutFramebuffer;
  * that a test can read back what was drawn into it. */
 @interface CapturingMetalLayer : CAMetalLayer
 @property(nonatomic, strong) id<CAMetalDrawable> lastDrawable;
+@property(nonatomic, copy) void (^onAcquire)(void);
+@property(nonatomic) BOOL refuseNext;
 @end
 
 @implementation CapturingMetalLayer
 - (id<CAMetalDrawable>)nextDrawable
 {
-    id<CAMetalDrawable> drawable = [super nextDrawable];
+    const bool refused = self.refuseNext;
+    self.refuseNext = NO;
+    id<CAMetalDrawable> drawable = refused ? nil : [super nextDrawable];
     self.lastDrawable = drawable;
+    if ((drawable != nil || refused) && self.onAcquire != nil) {
+        auto callback = self.onAcquire;
+        self.onAcquire = nil;
+        callback();
+    }
     return drawable;
 }
 @end
@@ -537,6 +547,46 @@ void checkCpuFrames(
     require(allOf(pixels, red), "a CPU frame after a clear was not shown");
 }
 
+/* Only direct attempts contribute to the scanout drop rate. CPU updates
+ * still pace the display, including a readback after a refused attempt. */
+void checkScanoutDropCounts(MetalPresentation& presentation, Harness& harness)
+{
+    const auto before = presentation.statistics();
+    const auto update = [&] {
+        require(presentation.updateCpuFrame(FrameDescription{},
+                    [](ScanoutFramebuffer& frame) {
+                        return frame.update(blue, 1, 1, 4,
+                            uml::gpu::protocol::GpuFormat::b8g8r8a8Unorm, 0, 0, 0, 0, 1, 1).width == 1;
+                    }),
+            "CPU update was refused");
+        presentation.recordGuestUpdate();
+    };
+    update();
+    update();
+    require(presentation.present({}) == PresentOutcome::unsupported,
+        "a scanout with no texture was accepted");
+    presentation.recordCpuFallbackFrame();
+    update();
+    require(presentation.updateCpuFrame(FrameDescription{},
+                [](ScanoutFramebuffer& frame) {
+                    frame.fillSelfTestPattern();
+                    return true;
+                }),
+        "the self-test pattern was refused");
+    require(harness.present({.width = sourceWidth, .height = sourceHeight}) ==
+                PresentOutcome::presented &&
+            presentation.statistics().droppedFrames == before.droppedFrames,
+        "CPU content counted as a dropped direct scanout");
+    update();
+    update();
+    const auto after = presentation.statistics();
+    require(after.droppedFrames == before.droppedFrames + 1 &&
+            after.guestFrames == before.guestFrames + 2 &&
+            after.cpuFallbackFrames == before.cpuFallbackFrames + 1 &&
+            after.offeredFrames == before.offeredFrames + 6,
+        "CPU updates did not displace exactly one direct scanout");
+}
+
 void checkClearSupersededByNativeFrame(
     MetalPresentation& presentation, Harness& harness,
     std::vector<std::uint8_t>& pixels)
@@ -549,10 +599,17 @@ void checkClearSupersededByNativeFrame(
     id<MTLDevice> device = (__bridge id<MTLDevice>)presentation.device();
     const auto allocated = device.currentAllocatedSize;
 
-    presentation.framebuffer().clear();
-    presentation.publishCpuFrame();
-    require(accepted(harness.present({.width = sourceWidth, .height = sourceHeight})),
-        "native frame after a clear was refused");
+    const auto dropped = presentation.statistics().droppedFrames;
+    require(presentation.updateCpuFrame(FrameDescription{},
+                [](ScanoutFramebuffer& frame) {
+                    frame.clear();
+                    return true;
+                }),
+        "clear was refused");
+    require(harness.present({.width = sourceWidth, .height = sourceHeight}) ==
+                PresentOutcome::presented &&
+            presentation.statistics().droppedFrames == dropped,
+        "an empty clear was counted as a dropped guest frame");
     // Do not draw the clear: the next native frame superseded it. Releasing
     // the empty framebuffer's texture must not depend on drawing that clear.
     require(uml::testing::waitUntil([&] {
@@ -1225,6 +1282,76 @@ void checkColourLayer(MetalPresentation& presentation, Harness& harness)
         "a BT.2020 frame left a windowless layer tagged");
     require(drawnAs(false),
         "a BT.2020 frame was drawn into a Display P3 drawable");
+    /* Publish a new texture and crop while waiting for a drawable.
+     * A change to the layer's format or size needs its own redraw. */
+    id<MTLTexture> other = makeQuadrantTexture(device, {blue, white, red, green});
+    enum class Change { compatible, colour, resize };
+    for (auto change : {Change::compatible, Change::colour, Change::resize}) {
+        const auto before = presentation.statistics();
+        require(accepted(harness.present({.width = framebufferWidth, .height = framebufferHeight})),
+            "the first crop was refused");
+        layer.onAcquire = ^{
+          if (change == Change::resize)
+              presentation.drawableSizeChanged();
+          const auto colour = change == Change::colour ? displayP3Colorimetry : 0U;
+          require(accepted(presentation.present({
+                      .texture = (__bridge void*)other,
+                      .sourceWidth = sourceWidth,
+                      .sourceHeight = sourceHeight,
+                      .sourceX = framebufferWidth,
+                      .width = framebufferWidth,
+                      .height = framebufferHeight,
+                      .damageWidth = framebufferWidth,
+                      .damageHeight = framebufferHeight,
+                      .description = describedAs(colour),
+                  })),
+              "the incoming crop was refused");
+        };
+        drawIntoLayer(presentation, layer, queue, pixels);
+        require(pixelIs(pixels, 16, 9, change == Change::compatible ? white : wideOrange) &&
+                drawnAs(false),
+            "a drawable showed a stale or incompatible frame");
+        if (change != Change::compatible) {
+            drawIntoLayer(presentation, layer, queue, pixels);
+            require(pixelIs(pixels, 16, 9, white) && drawnAs(change == Change::colour),
+                "a layer change lost the next frame or its colour");
+        }
+        require(presentation.settle(std::chrono::seconds(2)), "draw did not settle");
+        const auto after = presentation.statistics();
+        const auto skipped = change == Change::compatible ? 1U : 0U;
+        require(after.droppedFrames == before.droppedFrames + skipped &&
+                after.presentedFrames == before.presentedFrames + 2U - skipped,
+            "a scanout shown on its own drawable was counted as dropped");
+        layer.lastDrawable = nil;
+        presentation.drawLayer((__bridge void*)layer);
+        require(layer.lastDrawable == nil, "the same scanout was drawn twice");
+    }
+    /* With no drawable the claim is retried unless another scanout took
+     * its place, either during the wait or after the refusal. */
+    const MetalScanout crop{.width = framebufferWidth, .height = framebufferHeight};
+    for (bool during : {false, true}) {
+        const auto before = presentation.statistics();
+        require(accepted(harness.present(crop)), "first retry frame was refused");
+        layer.refuseNext = YES;
+        if (during) {
+            layer.onAcquire = ^{
+              require(accepted(harness.present(crop)), "incoming retry frame was refused");
+            };
+        }
+        presentation.drawLayer((__bridge void*)layer);
+        if (!during) {
+            require(presentation.statistics().droppedFrames == before.droppedFrames,
+                "a frame still owed a retry was dropped");
+            require(harness.present(crop) == PresentOutcome::dropped,
+                "the new scanout did not replace the frame owed a retry");
+        }
+        drawIntoLayer(presentation, layer, queue, pixels);
+        require(presentation.settle(std::chrono::seconds(2)), "retry did not settle");
+        const auto after = presentation.statistics();
+        require(after.droppedFrames == before.droppedFrames + 1 &&
+                after.presentedFrames == before.presentedFrames + 1,
+            "a replaced retry frame was not counted exactly once");
+    }
     CFRelease(original);
     CFRelease(displayP3);
 }
@@ -1742,8 +1869,48 @@ void checkConcurrentCpuFrames()
     presentation.shutdown();
 }
 
+void checkOnscreenIntervals() {
+    /* Absolute uptime subtraction can put exact 50 and 100 ms gaps just
+     * below their thresholds. One nanosecond below must stay below. */
+    for (bool below : {false, true}) {
+        uml::gpu::OnscreenIntervals boundary;
+        boundary.note(10.0);
+        boundary.note(10.1 - (below ? 1e-9 : 0.0));
+        require(boundary.take().atLeast100Ms == (below ? 0U : 1U),
+            "a 100 ms gap was classified at the wrong precision");
+        boundary.note(1000.0);
+        (void)boundary.take();
+        boundary.note(1000.05 - (below ? 1e-9 : 0.0));
+        const auto sample = boundary.take();
+        require(
+            sample.gaps[below ? 3 : 4] == 1, "a 50 ms gap was classified at the wrong precision");
+    }
+    uml::gpu::OnscreenIntervals intervals;
+    intervals.note(0.0);
+    intervals.note(1.0);
+    const auto first = intervals.take();
+    require(first.frames == 1 && first.shown == 1 && first.missed == 1 && first.longest == 0,
+        "first frame acquired a fictitious gap");
+    const auto idle = intervals.take();
+    require(idle.shown == first.shown && idle.frames == 0, "idle window changed the frame counts");
+    for (const auto time : {1.008, 1.020, 1.037, 1.070, 1.135, 1.260})
+        intervals.note(time);
+    const auto next = intervals.take();
+    require(next.gaps == std::array<std::uint64_t, 5>{1, 1, 1, 1, 2} && next.frames == 6 &&
+            next.shown == 7 && next.missed == 1 && next.atLeast100Ms == 1 && next.longest == 0.125,
+        "a window lost a cross-window gap or a long frame");
+    intervals.note(1.25);
+    intervals.note(1.268);
+    const auto late = intervals.take();
+    require(late.frames == 2 && late.shown == 9 && late.atLeast100Ms == 0 &&
+            late.gaps == std::array<std::uint64_t, 5>{1, 0, 0, 0, 0} && late.longest > 0 &&
+            late.longest < 0.01,
+        "a late callback became a fast frame or shifted the next interval");
+}
+
 int run()
 {
+    checkOnscreenIntervals();
     std::unique_ptr<MetalPresentation> presentation;
     try {
         presentation = std::make_unique<MetalPresentation>(
@@ -1833,6 +2000,7 @@ int run()
         "a scanout rectangle was not aspect-fitted at its own aspect");
 
     checkCpuFrames(*presentation, harness, pixels);
+    checkScanoutDropCounts(*presentation, harness);
     checkClearSupersededByNativeFrame(*presentation, harness, pixels);
     checkNativeFrameReleasesFallback(*presentation, harness, pixels);
 

@@ -61,9 +61,15 @@ struct DrawableBudget {
  * carry no frame, so the link asks for 60 for it. A tick shows only the newest
  * frame, so a link on the 60 step shows at most 60: a guest above it (the
  * setting off shows every frame up to the 60 of its mode) rises to the 120
- * step, judged over a second. The 120 step is left only when the rise measure
- * no longer supports it and a fall measure over 2 s, which lags it, is below
- * it too: a guest that alternates across the threshold for less than that
+ * step, judged over a second. When that rate is still below 58 frames a
+ * second a fast run can raise the step earlier: each of two successive groups of
+ * five ticks must carry at least seven counted frames in at most 87.5 ms.
+ * Only one such rise is allowed until the one-second measure confirms a
+ * high rate or the link wakes again.
+ *
+ * The 120 step is left only when the rise measure no longer supports it and
+ * a fall measure over 2 s, which lags it, is below it too: a guest that
+ * alternates across the threshold for less than that
  * stays on the 120 step. A step changes no sooner than the dwell (2 s) after
  * the last change since the link woke (a wake forgets it, and a ceiling that
  * forbids the step lowers it at once), whatever the measures say, so that
@@ -237,6 +243,7 @@ private:
 
     [[nodiscard]] static unsigned rateForCeiling(double ceiling) noexcept;
     void remember(double now, std::uint64_t guestFrames) noexcept;
+    [[nodiscard]] bool fastRun() const noexcept;
     /* Frames a second over the samples of the last `window` seconds: the
      * frames counted over the span they cover, when it is at least
      * `minimumSpan`. */
@@ -259,6 +266,7 @@ private:
     /* The frame the retries and the waits count for. */
     std::uint64_t budgetFrame_ {};
     bool retryArranged_ {};
+    bool earlyRiseAvailable_ {true};
     /* When the step last changed since the last wake. */
     std::optional<double> changedAt_;
     std::array<Sample, capacity> samples_ {};

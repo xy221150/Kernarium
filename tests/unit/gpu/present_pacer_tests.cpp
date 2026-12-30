@@ -1395,6 +1395,110 @@ std::vector<double> slowLead(double seconds)
     return frames;
 }
 
+/* The link is already awake and settled on its 60 step when a slow scene
+ * gives way to sustained fast motion. The full second of earlier frames
+ * would delay a 30 to 90 transition by over half a second. */
+void aFastRunAfterASlowSceneRisesBeforeTheOldFramesLeaveTheWindow()
+{
+    for (const double slow : {30.0, 45.0}) {
+        for (const double fast : {90.0, 120.0}) {
+            for (unsigned phase = 0; phase < 12; ++phase) {
+                const auto frames = jitteredArrivals(
+                    [&](double time) { return time < 5.0 ? slow : fast; },
+                    9.0, 0.002, phase * 0.00137, 11U + phase);
+                const auto changes = stepChangesOf(frames, 9.0);
+                const auto rose = firstChangeTo(changes, 120, 5.0);
+                require(rose && *rose <= 5.25, "a sustained fast run took over a quarter second");
+                require(changes.size() == 2, "one fall, then one rise");
+            }
+        }
+    }
+}
+
+/* A pair of catch-up ticks, even with enough raw frames to cover another
+ * second, is no reason to take the 120 step. */
+void aSlowSceneWithTwoCatchUpTicksKeepsTheSixtyStep()
+{
+    for (const double rate : {30.0, 45.0, 60.0}) {
+        std::vector<double> frames;
+        for (int i = 0; i < 10 * rate; ++i)
+            frames.push_back(0.001 + i / rate);
+        frames.insert(frames.end(), 30, 5.001);
+        frames.insert(frames.end(), 30, 5.001 + 1.0 / 60.0);
+        std::sort(frames.begin(), frames.end());
+        const auto changes = stepChangesOf(frames, 10.0);
+        require(changes.size() == 1 && changes.front().to == 60,
+            "two catch-up ticks took the 120 step");
+    }
+}
+
+/* The guest sustains 60 a second in bursts of 120 and 30. The boundaries
+ * of the long window can still make its count a frame or two short. */
+void aSixtyHertzGuestWithAnUnevenCadenceDoesNotRiseEarly()
+{
+    for (const double period : {0.5, 1.0}) {
+        std::vector<double> frames;
+        for (double start = 0; start < 12.0; start += period) {
+            for (int i = 0; i < 40 * period; ++i)
+                frames.push_back(start + i / 120.0);
+            for (int i = 0; i < 20 * period; ++i)
+                frames.push_back(start + period / 3.0 + i / 30.0);
+        }
+        const auto changes = stepChangesOf(frames, 12.0);
+        require(changes.size() == 1 && changes.front().to == 60,
+            "a repeated fast burst of a 60 Hz cadence made the link rise");
+    }
+}
+
+/* The first run looks like a speed-up. Never keep repeating an early rise
+ * when the full window says that the stream is still slow. */
+void anUnconfirmedFastRunCannotMakeTheLinkOscillate()
+{
+    auto frames = slowLead(5.0);
+    for (int second = 5; second < 20; ++second) {
+        for (int i = 0; i < 24; ++i)
+            frames.push_back(second + i / 120.0);
+        for (int i = 0; i < 24; ++i)
+            frames.push_back(second + 0.2 + i / 30.0);
+    }
+    const auto changes = stepChangesOf(frames, 20.0);
+    require(changes.size() == 3 && changes[0].to == 60 &&
+            changes[1].to == 120 && changes[2].to == 60,
+        "a repeating brief acceleration made the rate oscillate");
+}
+
+void anEarlyRiseRespectsTheCeilingAndRenewsAfterAWakeOrAConfirmedRun()
+{
+    Link link;
+    const auto slow = [&] {
+        link.setGuestRate(30.0);
+        link.run(5.0);
+        require(link.rate() == 60 && !link.asleep(), "an awake link on the slow step");
+    };
+    slow();
+    link.setCeiling(60.0);
+    link.setGuestRate(120.0);
+    link.run(0.2);
+    require(link.rate() == 60, "a fast run ignored the ceiling");
+    link.setCeiling(120.0);
+    link.run(0.05);
+    require(link.rate() == 120, "a refused early rise used the opportunity");
+
+    /* The run ends before the one-second window confirms the rise. */
+    link.setGuestRate(0.0);
+    link.run(0.5);
+    require(link.asleep());
+    slow();
+    link.setGuestRate(90.0);
+    link.run(0.25);
+    require(link.rate() == 120, "a wake did not renew the early rise");
+    link.run(2.0);
+    slow();
+    link.setGuestRate(90.0);
+    link.run(0.25);
+    require(link.rate() == 120, "a confirmed run did not renew the early rise");
+}
+
 /* `perSecond` frames in each calendar second from `epoch`, of which `bunched`
  * arrive within three milliseconds of the second's boundaries (each boundary
  * holds one early frame fewer and one late one more, until none is early), and
@@ -1739,6 +1843,16 @@ int main(int argc, char** argv)
             theCeilingCapsTheLinkAndItRisesAgainWhenTheCeilingRises},
         {"aWakeForgetsTheEvidenceOfTheLastBurst",
             aWakeForgetsTheEvidenceOfTheLastBurst},
+        {"aFastRunAfterASlowSceneRisesBeforeTheOldFramesLeaveTheWindow",
+            aFastRunAfterASlowSceneRisesBeforeTheOldFramesLeaveTheWindow},
+        {"aSlowSceneWithTwoCatchUpTicksKeepsTheSixtyStep",
+            aSlowSceneWithTwoCatchUpTicksKeepsTheSixtyStep},
+        {"aSixtyHertzGuestWithAnUnevenCadenceDoesNotRiseEarly",
+            aSixtyHertzGuestWithAnUnevenCadenceDoesNotRiseEarly},
+        {"anUnconfirmedFastRunCannotMakeTheLinkOscillate",
+            anUnconfirmedFastRunCannotMakeTheLinkOscillate},
+        {"anEarlyRiseRespectsTheCeilingAndRenewsAfterAWakeOrAConfirmedRun",
+            anEarlyRiseRespectsTheCeilingAndRenewsAfterAWakeOrAConfirmedRun},
         {"aGuestWhoseExtraFramesBunchInOneTickStaysOnTheSixtyStep",
             aGuestWhoseExtraFramesBunchInOneTickStaysOnTheSixtyStep},
         {"aGuestWhoseFramesAreSpreadOverTicksRisesAtTheDwell",
