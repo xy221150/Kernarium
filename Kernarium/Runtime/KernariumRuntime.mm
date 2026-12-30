@@ -932,7 +932,9 @@ void reportMemory(const char* label)
  * and power, and how much of it ran on performance cores. Each interval also
  * writes a `Kernarium: memory tick` line (see reportMemory), and a guest that
  * restarts adds `ended` when its run returns and its services have stopped,
- * and `booted` when the restarted guest's console answers. */
+ * and `booted` when the restarted guest's console answers. The game scene
+ * can request just one task snapshot per interval, so the measurement does
+ * not walk the address space while the guest is rendering. */
 class FootprintReporter final {
 public:
     static long intervalMilliseconds() noexcept
@@ -949,9 +951,11 @@ public:
         if (interval <= 0)
             return;
         interval_ = std::chrono::milliseconds {interval};
+        const char* scene = std::getenv("KERNARIUM_SCENE_MEMORY");
+        const bool sceneOnly = scene != nullptr && std::strcmp(scene, "1") == 0;
         /* The guest's timer signal must never land on this thread. */
         const ScopedGuestTimerBlock guestTimerBlock;
-        thread_ = std::thread([this] { run(); });
+        thread_ = std::thread([this, sceneOnly] { run(sceneOnly); });
     }
 
     ~FootprintReporter()
@@ -978,16 +982,11 @@ private:
         /* The share of the footprint charged as graphics memory: Metal
          * resources and the driver's command storage alike. */
         std::uint64_t graphics;
-        /* The process's user and system CPU time so far, every thread that
-         * ever ran included: the difference between two lines over their
-         * interval is the process's average core use. */
-        double cpuSeconds;
-        /* What the system estimates the process has consumed, in joules, and
-         * how many of its CPU seconds ran on performance cores. */
-        double energyJoules;
-        double performanceCoreSeconds;
+        std::uint64_t lifetimePeak;
     };
 
+    /* What the system estimates the process has consumed, in joules, and
+     * how many of its CPU seconds ran on performance cores. */
     struct PowerSample {
         double energyJoules;
         double performanceCoreSeconds;
@@ -1011,6 +1010,9 @@ private:
         };
     }
 
+    /* The process's user and system CPU time so far, every thread that
+     * ever ran included: the difference between two lines over their
+     * interval is the process's average core use. */
     static double processCpuSeconds() noexcept
     {
         rusage usage {};
@@ -1029,18 +1031,15 @@ private:
         mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
         if (task_info(mach_task_self(), TASK_VM_INFO,
                 reinterpret_cast<task_info_t>(&info), &count) != KERN_SUCCESS)
-            return {0, UINT64_MAX, 0, processCpuSeconds(), 0.0, 0.0};
+            return {0, UINT64_MAX, 0, 0};
         const std::int64_t graphics = info.ledger_tag_graphics_footprint +
             info.ledger_tag_graphics_footprint_compressed;
-        const PowerSample power = processPower();
         return {info.phys_footprint, info.limit_bytes_remaining,
             static_cast<std::uint64_t>(std::max<std::int64_t>(graphics, 0)),
-            processCpuSeconds(), power.energyJoules,
-            power.performanceCoreSeconds};
+            static_cast<std::uint64_t>(info.ledger_phys_footprint_peak)};
     }
 
-    void run()
-    {
+    void run(bool sceneOnly) {
         (void)pthread_setname_np("kernarium-footprint");
         const auto start = std::chrono::steady_clock::now();
         std::unique_lock lock(mutex_);
@@ -1050,12 +1049,19 @@ private:
             leastRemaining_ = std::min(leastRemaining_, current.remaining);
             const auto elapsed = std::chrono::duration<double>(
                 std::chrono::steady_clock::now() - start).count();
+            if (sceneOnly) {
+                std::printf("Kernarium: scene memory %.3f s footprint %.1f MiB "
+                            "peak %.1f MiB graphics %.1f MiB\n",
+                    elapsed, current.footprint / 1048576.0, current.lifetimePeak / 1048576.0,
+                    current.graphics / 1048576.0);
+                continue;
+            }
+            const PowerSample power = current.footprint ? processPower() : PowerSample{};
             std::printf("Kernarium: footprint %.1f s %.1f MiB graphics %.1f MiB "
-                "remaining %.1f MiB cpu %.2f s energy %.2f J pcore %.2f s\n",
-                elapsed, current.footprint / 1048576.0,
-                current.graphics / 1048576.0, current.remaining / 1048576.0,
-                current.cpuSeconds, current.energyJoules,
-                current.performanceCoreSeconds);
+                        "remaining %.1f MiB cpu %.2f s energy %.2f J pcore %.2f s\n",
+                elapsed, current.footprint / 1048576.0, current.graphics / 1048576.0,
+                current.remaining / 1048576.0, processCpuSeconds(), power.energyJoules,
+                power.performanceCoreSeconds);
             reportMemory("tick");
         }
     }

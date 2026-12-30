@@ -862,6 +862,7 @@ def run_settings(options: argparse.Namespace, host_port: int) -> dict[str, str]:
         interval = settings.setdefault("KERNARIUM_FOOTPRINT_LOG_MS", "1000")
         if not interval.isdecimal() or not 0 < int(interval) <= 1000:
             raise andarium.AndariumError("a scene needs a memory sample at least once per second")
+        settings.setdefault("KERNARIUM_SCENE_MEMORY", "1")
         settings["UML_GPU_FRAME_STATS"] = "1"
     return settings
 

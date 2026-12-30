@@ -27,10 +27,15 @@ LOG = (
 )
 
 
-def display(n: int) -> str:
-    return (
-        f"Kernarium: footprint {n}.1 s 100.2 MiB graphics 43.2 MiB remaining 124.5 MiB\n"
+def display(n: int, *, scene_only: bool = False) -> str:
+    memory = (
+        f"Kernarium: scene memory {n}.100 s footprint {100 + n}.5 MiB "
+        "peak 133.7 MiB graphics 43.2 MiB\n"
+        if scene_only
+        else f"Kernarium: footprint {n}.1 s 100.2 MiB graphics 43.2 MiB remaining 124.5 MiB\n"
         f"Kernarium: memory tick footprint {100 + n}.5 MiB peak 133.7 MiB wired 44 MiB\n"
+    )
+    return memory + (
         "Native display frames: guest 30.0/s presented 29.0/s dropped 1.0/s (3.3%) "
         f"cpu-fallback 0.0/s | totals guest {30 * n} presented {29 * n} dropped {n} cpu-fallback 0\n"
         "Native display onscreen: shown 28.0/s missed 1/total shown-gap-ms <10 0 "
@@ -101,6 +106,104 @@ class SceneTests(unittest.TestCase):
             with self.assertRaises(scene.SceneError):
                 scene.host_figures(partial)
 
+    def test_missing_or_partial_onscreen_intervals_are_not_counted_as_smooth(self):
+        for bad in (
+            display(1) + display(3),
+            display(1) + display(2).replace("20-50 7", "20-50 6"),
+            display(1) + display(2).replace(">=50 1", ">=50 2"),
+        ):
+            with self.assertRaisesRegex(scene.SceneError, "gap"):
+                scene.host_figures(bad)
+        # The first physical frame has no predecessor.
+        first = display(1).replace("totals shown 28", "totals shown 0")
+        second = display(2).replace("totals shown 56", "totals shown 29")
+        self.assertEqual(scene.host_figures(first + second)["shown"], 29)
+
+    def test_physical_long_frames_are_separate_from_submission_times(self):
+        def extended(n, maximum, long_frames):
+            return display(n).rstrip() + f" max-gap-ms {maximum:.3f} >=100 {long_frames}\n"
+
+        first = extended(1, 301, 1)
+        second = extended(2, 100.375, 1)
+        third = extended(3, 55.8, 0)
+        record = scene.host_figures(first + second + third)
+        self.assertEqual(record["shownMaxGapMs"], 100.375)
+        self.assertEqual(record["shownAtLeast100Ms"], 1)
+        self.assertNotIn("shownMaxGapMs", scene.host_figures(display(1) + display(2)))
+        # A read ending on a digit can hide the rest of a counter.
+        with self.assertRaisesRegex(scene.SceneError, "incomplete display"):
+            scene.host_figures(first + second.rstrip("\n"))
+        smooth = extended(2, 20, 0).replace("14-20 20 20-50 7 >=50 1", "14-20 28 20-50 0 >=50 0")
+        self.assertEqual(scene.host_figures(first + smooth)["shownMaxGapMs"], 20)
+        for bad_max in ("13.999", "20.001"):
+            with self.assertRaisesRegex(scene.SceneError, "inconsistent physical"):
+                scene.host_figures(first + smooth.replace("20.000", bad_max))
+        for bad in (display(2), extended(2, 99, 1), extended(2, 120, 2), second[:-5]):
+            with self.assertRaises(scene.SceneError):
+                scene.host_figures(first + bad + third)
+
+    def test_scanout_and_onscreen_windows_are_paired(self):
+        first, second, third = (display(i, scene_only=True) for i in range(1, 4))
+        _, scanout, onscreen = second.splitlines(keepends=True)
+        complete = first + second + third
+        # A slice can begin on an onscreen line and end on a scanout.
+        edged = onscreen + complete + scanout
+        self.assertEqual(scene.host_figures(complete), scene.host_figures(edged))
+        noise = "unrelated " + "x" * 8192 + "\n"
+        self.assertEqual(
+            scene.host_figures(complete),
+            scene.host_figures(complete.replace(scanout, scanout + noise).replace("\n", "\r\n")),
+        )
+        for bad in (
+            complete + scanout.rstrip("\n"),
+            complete.rstrip("\n"),
+            complete.replace(scanout, ""),
+            complete.replace(onscreen, ""),
+            complete.replace(third.splitlines()[1], ""),
+            complete.replace(scanout, scanout + scanout),
+            complete.replace(onscreen, onscreen + onscreen),
+            complete.replace("presented 87", "presented 8x"),
+            complete.replace("cpu-fallback 0\n", "cpu-fallback 0x\n"),
+        ):
+            with self.subTest(bad=bad), self.assertRaises(scene.SceneError):
+                scene.host_figures(bad)
+
+    def test_scene_and_legacy_memory_use_only_whole_samples(self):
+        compact = display(1, scene_only=True) + display(2, scene_only=True)
+        self.assertEqual(scene.host_figures(compact), scene.host_figures(display(1) + display(2)))
+        short = display(1, scene_only=True).splitlines(keepends=True)[0]
+        self.assertIsNone(scene.host_sample(short[:-1]))
+        self.assertEqual(scene.host_sample(compact + short[:50])["footprintMiB"], 102.5)
+        with self.assertRaises(scene.SceneError):
+            scene.host_figures(compact + short[:50])
+        graphics, tick = display(1).splitlines(keepends=True)[:2]
+        later = graphics.replace("43.2", "81.0")
+        self.assertIsNone(scene.host_sample(tick + later))
+        legacy = (
+            graphics.rstrip() + " cpu 1.23 s energy 2.34 J pcore 0.56 s\n"
+            "unrelated diagnostic\n"
+            + tick.rstrip()
+            + " virtual 90.2 MiB in-use 2.2 MiB allocated 2.5 MiB aot-resident 1.2 MiB\n"
+        )
+        self.assertEqual(scene.host_sample(legacy + later), scene.host_sample(short))
+        self.assertEqual(scene.host_sample(tick + later + tick)["graphicsMiB"], 81.0)
+        for bad in (
+            graphics + later + tick,
+            legacy + tick,
+            legacy + short,
+            short + tick,
+            short.replace("133.7", "70.0"),
+            short[:-8] + "\n",
+            graphics + tick[:-8] + "\n",
+            graphics[:-8] + "\n" + tick,
+        ):
+            with self.subTest(bad=bad), self.assertRaises(scene.SceneError):
+                scene.host_sample(bad)
+        with self.assertRaises(scene.SceneError):
+            scene.host_sample(short, scene_only=False)
+        with self.assertRaises(scene.SceneError):
+            scene.host_sample(legacy, scene_only=True)
+
     def test_scene_rejects_unproved_engine_and_console_faults(self):
         ready = "Andarium: JIT ready\n"
         fallback = "Andarium: Started without JIT: no debugger.\n"
@@ -133,13 +236,21 @@ class SceneTests(unittest.TestCase):
             settings = runner.run_settings(args, 32000)
             self.assertEqual(settings["UML_GPU_FRAME_STATS"], "1")
             self.assertEqual(settings["KERNARIUM_FOOTPRINT_LOG_MS"], "1000")
+            self.assertEqual(settings["KERNARIUM_SCENE_MEMORY"], "1")
+            args.scene = None
+            self.assertNotIn("KERNARIUM_SCENE_MEMORY", runner.run_settings(args, 32000))
+            args.scene = "vulkan"
+            args.setting.append("KERNARIUM_SCENE_MEMORY=0")
+            self.assertEqual(runner.run_settings(args, 32000)["KERNARIUM_SCENE_MEMORY"], "0")
             args.setting.append("KERNARIUM_FOOTPRINT_LOG_MS=0")
             with self.assertRaises(runner.andarium.AndariumError):
                 runner.run_settings(args, 32000)
             args.scene_apk = None
             with self.assertRaises(runner.andarium.AndariumError):
                 runner.prepare(args)
-            for fault in ("", "launch", "early", "running", "host", "done", "after"):
+            for case in ("", "legacy", "launch", "early", "running", "host", "done", "after"):
+                scene_only = case != "legacy"
+                fault = case if scene_only else ""
                 adb = mock.Mock(program="adb", serial="guest")
                 reports = iter([START, START, LOG, LOG, LOG])
                 pids = iter(["" if fault == "early" else "321", "321", "321", "321"])
@@ -176,8 +287,11 @@ class SceneTests(unittest.TestCase):
 
                 adb.run.side_effect = run
                 adb.shell.return_value.returncode = 0
-                active = "boot" + display(1) + display(2)
-                partial = active + display(3).splitlines()[0]
+                active = (
+                    "boot" + display(1, scene_only=scene_only) + display(2, scene_only=scene_only)
+                )
+                recovery = display(3, scene_only=scene_only)
+                partial = active + recovery.splitlines()[0]
                 during = active + "Illegal instruction" if fault == "host" else active
                 console = mock.Mock(
                     side_effect=[
@@ -187,7 +301,7 @@ class SceneTests(unittest.TestCase):
                         active,
                         active,
                         partial,
-                        active + display(3),
+                        active + recovery,
                     ]
                 )
                 with (

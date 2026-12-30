@@ -19,17 +19,30 @@ from pathlib import Path
 
 PACKAGE = "org.example.andarium.scene"
 # Log lines and screen content only belong to a freshly launched probe.
-TICK = re.compile(r"Kernarium: memory tick footprint (\d+\.\d+) MiB peak (\d+\.\d+) MiB")
-GRAPHICS = re.compile(r"Kernarium: footprint \d+\.\d+ s \d+\.\d+ MiB graphics (\d+\.\d+) MiB")
+MEMORY = re.compile(r"Kernarium: (scene memory|memory tick|footprint(?! peak)) ")
+SCENE = re.compile(
+    r"\d+\.\d+ s footprint (\d+\.\d+) MiB peak (\d+\.\d+) MiB graphics (\d+\.\d+) MiB"
+)
+GRAPHICS = re.compile(
+    r"\d+\.\d+ s \d+\.\d+ MiB graphics (\d+\.\d+) MiB remaining \d+\.\d+ MiB"
+    r"(?: cpu \d+\.\d+ s energy \d+\.\d+ J pcore \d+\.\d+ s)?"
+)
+TICK = re.compile(
+    r"footprint (\d+\.\d+) MiB peak (\d+\.\d+) MiB wired \d+(?:\.\d+)? MiB"
+    r"(?: virtual \d+\.\d+ MiB in-use \d+\.\d+ MiB allocated \d+\.\d+ MiB"
+    r" aot-resident \d+\.\d+ MiB)?"
+)
 ILLEGAL = re.compile(r"\b(?:SIGILL|illegal instruction|signal 4)\b", re.IGNORECASE)
 DISPLAY = re.compile(
     r"Native display onscreen: shown (\d+\.\d+)/s missed (\d+)/total "
     r"shown-gap-ms <10 (\d+) 10-14 (\d+) 14-20 (\d+) 20-50 (\d+) >=50 (\d+) "
-    r"\| totals shown (\d+)"
+    r"\| totals shown (\d+)(?: max-gap-ms (\d+\.\d+) >=100 (\d+))?\r?\n"
 )
+DISPLAY_MARKER = re.compile(r"Native display (frames|onscreen):")
 SCANOUT = re.compile(
-    r"Native display frames: guest (\d+\.\d+)/s .*?\| totals guest (\d+) "
-    r"presented (\d+) dropped (\d+) cpu-fallback (\d+)"
+    r"Native display frames: guest (\d+\.\d+)/s presented \d+\.\d+/s "
+    r"dropped \d+\.\d+/s \(\d+\.\d+%\) cpu-fallback \d+\.\d+/s "
+    r"\| totals guest (\d+) presented (\d+) dropped (\d+) cpu-fallback (\d+)\r?\n"
 )
 
 
@@ -166,41 +179,142 @@ def process_memory(text: str) -> dict:
     return {"unit": "kB", **readings}
 
 
-def host_sample(text: str) -> dict:
-    ticks = TICK.findall(text)
-    graphics = GRAPHICS.findall(text)
-    if not ticks or not graphics:
-        raise SceneError("missing iOS memory sample")
-    footprint, peak = map(float, ticks[-1])
-    if not 0 < footprint <= peak:
-        raise SceneError("invalid host footprint")
-    return {"footprintMiB": footprint, "lifetimePeakMiB": peak, "graphicsMiB": float(graphics[-1])}
+def _host_memory(
+    text: str, *, scene_only: bool | None = None, live: bool = False
+) -> list[tuple[float, float, float]]:
+    """The legacy reporter writes graphics then a tick, possibly across a poll boundary."""
+    samples = []
+    pending_graphics = None
+    first = True
+    for line in text.splitlines(keepends=True):
+        marker = MEMORY.search(line)
+        if not marker:
+            continue
+        if not line.endswith("\n"):
+            if live:
+                break  # A live transcript can still be receiving the last line.
+            raise SceneError("truncated iOS memory record")
+        kind = marker[1]
+        if scene_only is None:
+            scene_only = kind == "scene memory"
+        if scene_only != (kind == "scene memory"):
+            raise SceneError("mixed iOS memory reporters")
+        fields = line[marker.end() :].rstrip("\r\n")
+        if scene_only:
+            if not (row := SCENE.fullmatch(fields)):
+                raise SceneError("invalid scene memory record")
+            footprint, peak, graphics = map(float, row.groups())
+        elif kind == "footprint":
+            if pending_graphics is not None or not (row := GRAPHICS.fullmatch(fields)):
+                raise SceneError("invalid or unpaired iOS graphics record")
+            pending_graphics = float(row[1])
+            continue
+        else:
+            if not (row := TICK.fullmatch(fields)):
+                raise SceneError("invalid iOS memory tick")
+            if pending_graphics is None:
+                if first:
+                    # Its graphics line preceded this window.
+                    first = False
+                    continue
+                raise SceneError("unpaired iOS memory tick")
+            footprint, peak = map(float, row.groups())
+            graphics, pending_graphics = pending_graphics, None
+        if not 0 < footprint <= peak or not math.isfinite(peak) or not math.isfinite(graphics):
+            raise SceneError("invalid host footprint")
+        samples.append((footprint, peak, graphics))
+        first = False
+    return samples
+
+
+def host_sample(text: str, *, scene_only: bool | None = None) -> dict | None:
+    """Last complete recovery sample, or None while waiting for the first one."""
+    samples = _host_memory(text, scene_only=scene_only, live=True)
+    if not samples:
+        return None
+    footprint, peak, graphics = samples[-1]
+    return {"footprintMiB": footprint, "lifetimePeakMiB": peak, "graphicsMiB": graphics}
+
+
+def _physical_gaps(rows: list[tuple[str, ...]], shown: list[list[int]]) -> dict:
+    extended = bool(rows[0][8])
+    longest = 0.0
+    stalls = 0
+    for index, (before, after) in enumerate(pairwise(shown), start=1):
+        # The first frame ever shown starts the clock. Every subsequent
+        # frame completes one interval, even if it straddles two windows.
+        expected = max(0, after[-1] - 1) - max(0, before[-1] - 1)
+        if sum(after[1:6]) != expected:
+            raise SceneError("incomplete physical display gap histogram")
+        maximum, count = rows[index][8:]
+        if bool(maximum) != extended:
+            raise SceneError("mixed physical display gap formats")
+        if extended:
+            gap, frames = float(maximum), int(count)
+            # Rounding to microseconds can print either edge of the last
+            # occupied bin. The counter still uses the unrounded interval.
+            bounds = (0, 10, 14, 20, 50, math.inf)
+            last = max((i for i in range(1, 6) if after[i]), default=0)
+            if (
+                not math.isfinite(gap)
+                or frames > after[5]
+                or (frames and gap < 100)
+                or (not frames and gap > 100)
+                or (last and not bounds[last - 1] <= gap <= bounds[last])
+                or (not last and gap)
+            ):
+                raise SceneError("inconsistent physical display gap statistics")
+            longest = max(longest, gap)
+            stalls += frames
+    if not extended:
+        return {}
+    return {"shownMaxGapMs": longest, "shownAtLeast100Ms": stalls}
+
+
+def _display_windows(text: str) -> tuple[list[tuple[str, ...]], list[tuple[str, ...]]]:
+    """The reporter emits scanout then onscreen. A console slice may split an edge pair."""
+    scanouts = []
+    displays = []
+    pending = None
+    for index, marker in enumerate(DISPLAY_MARKER.finditer(text)):
+        scanout = marker[1] == "frames"
+        row = (SCANOUT if scanout else DISPLAY).match(text, marker.start())
+        if not row:
+            raise SceneError("incomplete display record")
+        if scanout:
+            if pending is not None:
+                raise SceneError("missing onscreen record")
+            pending = row.groups()
+        elif pending is not None:
+            scanouts.append(pending)
+            displays.append(row.groups(""))
+            pending = None
+        elif index != 0:
+            raise SceneError("missing scanout record")
+    return scanouts, displays
 
 
 def host_figures(text: str) -> dict:
     """Only complete reporting windows following the first marker are steady."""
-    ticks = [(float(f), float(p)) for f, p in TICK.findall(text)]
-    graphics = [float(g) for g in GRAPHICS.findall(text)]
-    display_rows = DISPLAY.findall(text)
-    scanout_rows = SCANOUT.findall(text)
-    shown = [list(map(int, r[1:])) for r in display_rows]
+    samples = _host_memory(text)
+    scanout_rows, display_rows = _display_windows(text)
+    shown = [list(map(int, r[1:8])) for r in display_rows]
     flushes = [list(map(int, r[1:])) for r in scanout_rows]
-    if len(ticks) < 2 or not graphics or len(shown) < 2 or len(flushes) < 2:
+    if len(samples) < 2 or len(shown) < 2:
         raise SceneError("missing iOS memory or physical display samples")
     for stream in (flushes, [[s[0], s[-1]] for s in shown]):
         for before, after in pairwise(stream):
             if any(a < b for a, b in zip(after, before, strict=True)):
                 raise SceneError("display counter reset during the scene")
-    if any(not 0 < footprint <= peak for footprint, peak in ticks):
-        raise SceneError("invalid host footprint")
+    physical = _physical_gaps(display_rows, shown)
     bins = [sum(row[i] for row in shown[1:]) for i in range(1, 6)]
     if not sum(bins) or shown[-1][-1] <= shown[0][-1] or flushes[-1][0] <= flushes[0][0]:
         raise SceneError("no onscreen frames")
     return {
-        "steadyFootprintMiB": ticks[len(ticks) // 2][0],
-        "maxSampledFootprintMiB": max(f for f, _ in ticks),
-        "lifetimePeakMiB": max(p for _, p in ticks),
-        "maxSampledGraphicsMiB": max(graphics),
+        "steadyFootprintMiB": samples[len(samples) // 2][0],
+        "maxSampledFootprintMiB": max(f for f, _, _ in samples),
+        "lifetimePeakMiB": max(p for _, p, _ in samples),
+        "maxSampledGraphicsMiB": max(g for _, _, g in samples),
         # Each reporter uses its own actual interval. Neither series spans
         # the entire Android submission window, even at a nominal 1 Hz.
         "guestFramesPerSecond": [float(r[0]) for r in scanout_rows[1:]],
@@ -210,6 +324,7 @@ def host_figures(text: str) -> dict:
         "shownGapCountsMs": dict(
             zip(("<10", "10-14", "14-20", "20-50", ">=50"), bins, strict=True)
         ),
+        **physical,
         **dict(
             zip(
                 ("guestFrames", "gpuCompleted", "dropped", "cpuFallback"),
@@ -352,7 +467,9 @@ def measure(
         if console:
             if not transcript.startswith(prefix):
                 raise SceneError("iOS console replaced")
-            result["host"] = host_figures(transcript[len(prefix) :])
+            window = transcript[len(prefix) :]
+            result["host"] = host_figures(window)
+            scene_only = "Kernarium: scene memory " in window
         raw = subprocess.run(
             [adb.program, "-s", adb.serial, "exec-out", "screencap"],
             capture_output=True,
@@ -379,9 +496,9 @@ def measure(
             after = host_log()
             if not after.startswith(before):
                 raise SceneError("iOS console replaced")
-            fresh = after[len(before) :]
-            if GRAPHICS.search(fresh) and TICK.search(fresh):
-                result["host"]["closed"] = host_sample(fresh)
+            recovered = host_sample(after[len(before) :], scene_only=scene_only)
+            if recovered is not None:
+                result["host"]["closed"] = recovered
                 break
         else:
             raise SceneError("missing iOS memory sample after stopping the scene")

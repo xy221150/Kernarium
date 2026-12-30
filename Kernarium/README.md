@@ -366,8 +366,11 @@ only if the new size fits); when refused, the run stays 60 Hz in every respect.
 
 At 60 Hz (and on macOS), presents follow guest flushes directly. At 120 Hz, a
 window-scene display link paces presents dynamically between 60 and 120 Hz
-under screen/EDID/Low Power Mode ceilings and bounded drawable waits
-(`darwin/device/gpu/present_pacer.hpp`). `CADisableMinimumFrameDurationOnPhone`
+under screen/EDID/Low Power Mode ceilings and bounded drawable waits.
+After a slow scene, sustained fast submissions can raise the rate before
+the full sampling window catches up. The longer window must confirm the
+rise before another burst can do so (`darwin/device/gpu/present_pacer.hpp`).
+`CADisableMinimumFrameDurationOnPhone`
 in `Info.plist` permits >60 Hz on iPhone. Guest behavior is in
 [`android/lineage-24/README.md`](../android/lineage-24/README.md).
 
