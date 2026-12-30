@@ -361,7 +361,10 @@ controls are gated on runtime `Capabilities`.
 - **Memory.** Bounds and defaults come from the loaded runtime (`MemoryPolicy`),
   with a 1.5 GiB Andarium floor (`Limits.minimumMemoryMiB`). Home and System
   warn above conservative RAM (`MemoryWarning`) and VRAM thresholds
-  (`GraphicsMemoryWarning`); launches missing Increased Memory Limit (or with
+  (`GraphicsMemoryWarning`). The optional game preset in System uses up to
+  four vCPUs and balances RAM up to the runtime default against the graphics
+  budget after any live camera reserve. It applies only on Save.
+  Launches missing Increased Memory Limit (or with
   insufficient address space for a VM) display a persistent `EntitlementNotice`
   card linking to sideloading setup. A start the host refuses for memory on
   such an installation ends on the failure screen under the same notice: its

@@ -86,7 +86,20 @@ struct SystemSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                SystemControls(guest: draftBinding, host: model.host, cameraLive: model.cameraMode == .live)
+                VStack(spacing: 14) {
+                    if let preset = current.gamePreset(on: model.host, cameraLive: model.cameraMode == .live) {
+                        let selection = draft ?? current
+                        Button {
+                            draft = preset
+                        } label: {
+                            Label("Game preset", systemImage: "gamecontroller")
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("game-preset")
+                        .disabled(preset.cores == selection.cores && preset.memoryMiB == selection.memoryMiB)
+                    }
+                    SystemControls(guest: draftBinding, host: model.host, cameraLive: model.cameraMode == .live)
+                }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
                 .padding(.bottom, 24)
@@ -114,8 +127,8 @@ struct SystemSheet: View {
                 }
             }
         }
-        .presentationDetents([.height(470)])
-        .presentationSizing(FixedSheetSizing(width: 540, height: 480))
+        .presentationDetents([.height(530)])
+        .presentationSizing(FixedSheetSizing(width: 540, height: 540))
         .onAppear { draft = model.guest }
     }
 }
