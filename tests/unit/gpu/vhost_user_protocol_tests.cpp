@@ -32,7 +32,8 @@ void expectRejected(VhostUserServer& server, Operation operation)
 
 class DeferredQueueDevice final : public FixtureDevice {
 public:
-    DeferredQueueDevice() : FixtureDevice("deferred queue fixture", 4, true) {}
+    explicit DeferredQueueDevice(std::span<const std::uint8_t> expected)
+        : FixtureDevice("deferred queue fixture", 4, true), expected_(expected) {}
 
     [[nodiscard]] uml::virtio::VhostUserQueueResult processQueue(
         std::uint32_t index,
@@ -41,8 +42,7 @@ public:
         std::size_t responseCapacity) override
     {
         require(index == 3);
-        require(std::ranges::equal(
-            request, std::array<std::uint8_t, 4> {1, 2, 3, 4}));
+        require(std::ranges::equal(request, expected_));
         require(responseCapacity == 4);
         requestId_.store(requestId, std::memory_order_release);
         return {.action = uml::virtio::VhostUserQueueAction::defer};
@@ -79,6 +79,7 @@ public:
     }
 
 private:
+    std::span<const std::uint8_t> expected_;
     std::atomic<std::uint64_t> requestId_ {};
     std::mutex completionMutex_;
     std::optional<uml::virtio::VhostUserQueueCompletion> completion_;
@@ -778,7 +779,12 @@ void rejectedSharedMemoryActionClosesBackendChannel()
 
 void deferredCompletionSupportsFourQueues()
 {
-    auto device = std::make_unique<DeferredQueueDevice>();
+    constexpr std::size_t headerSize = 4;
+    constexpr std::size_t payloadSize = 2048;
+    std::array<std::uint8_t, headerSize + payloadSize> request{};
+    for (std::size_t index = 0; index < request.size(); ++index)
+        request[index] = static_cast<std::uint8_t>(index + 1U);
+    auto device = std::make_unique<DeferredQueueDevice>(request);
     auto* completionSource = device.get();
     VhostUserServer server {std::move(device)};
     const SplitRing ring;
@@ -787,10 +793,19 @@ void deferredCompletionSupportsFourQueues()
     constexpr std::uint32_t queueIndex = 3;
     constexpr std::size_t requestOffset = 0x300;
     constexpr std::size_t responseOffset = 0x400;
-    const auto descriptors =
-        requestChain(requestOffset, 4, responseOffset, 4);
-    const std::array<std::uint8_t, 4> request {1, 2, 3, 4};
-    std::memcpy(memory.data() + requestOffset, request.data(), request.size());
+    constexpr std::size_t payloadOffset = 0x800;
+    /* A split header, an empty segment, then a discontiguous payload and
+     * the reply. Only the readable bytes form the request. */
+    const auto tail = requestChain(payloadOffset, payloadSize, responseOffset, 4, 3);
+    const std::array<protocol::VirtqueueDescriptor, 5> descriptors{{
+        {SplitRing::guestBase + requestOffset, 1, protocol::descriptorNext, 1},
+        {SplitRing::guestBase + requestOffset + 1, headerSize - 1, protocol::descriptorNext, 2},
+        {SplitRing::guestBase + responseOffset, 0, protocol::descriptorNext, 3},
+        tail[0],
+        tail[1],
+    }};
+    std::memcpy(memory.data() + requestOffset, request.data(), headerSize);
+    std::memcpy(memory.data() + payloadOffset, request.data() + headerSize, payloadSize);
     std::memset(memory.data() + responseOffset, 0xa5, 4);
     constexpr std::array<std::uint16_t, 1> heads {0};
     ring.publish(descriptors, heads);
@@ -805,6 +820,8 @@ void deferredCompletionSupportsFourQueues()
         (void)getFeatures(socket);
 
         require(ring.usedIndex() == 0);
+        /* A deferred answer still uses the accepted descriptor chain. */
+        std::memset(memory.data() + SplitRing::descriptorOffset, 0, sizeof(descriptors));
         completionSource->complete();
         awaitCall(channels.call.readEnd.get());
         require(ring.usedIndex() == 1);
@@ -1648,6 +1665,8 @@ void aDeviceThatParksIsAnsweredBehindAWaitingRequest()
                     requests.ring().memory()[OrderedRequestRing::responseOffset + 1U] == 0xb2U,
                 "the request answered while held is not the second");
 
+        /* The first request is parked with its original bytes. */
+        requests.ring().memory()[OrderedRequestRing::requestOffset] = 0xff;
         gate->release();
         awaitCondition([&] { return requests.ring().usedIndex() == 3; });
         require(std::ranges::equal(recorder->calls(), std::array<std::uint8_t, 2> {1, 3}));
@@ -4380,6 +4399,7 @@ struct QueueScenario final {
     bool descriptorNotification {true};
     std::uint16_t availableIndex {1};
     bool reservedDescriptorFlag {};
+    bool descriptorCycle{};
     bool reservedAvailableFlag {};
     bool pollingCompletion {};
     bool resetOwnerBeforeStart {};
@@ -4424,6 +4444,8 @@ void queueNotificationProcessesQueue(
         descriptors[0].flags =
             static_cast<std::uint16_t>(descriptors[0].flags | 8U);
     }
+    if (scenario.descriptorCycle)
+        descriptors[0].next = 0;
     if (scenario.reversedDescriptorOrder) {
         descriptors = {
             protocol::VirtqueueDescriptor {
@@ -4596,9 +4618,8 @@ void queueNotificationProcessesQueue(
         } else if (scenario.descriptorNotification) {
             writeKick(kick);
         }
-        if (scenario.availableIndex > 8 ||
-            scenario.reservedDescriptorFlag ||
-            scenario.reservedAvailableFlag ||
+        if (scenario.availableIndex > 8 || scenario.reservedDescriptorFlag ||
+            scenario.descriptorCycle || scenario.reservedAvailableFlag ||
             scenario.reversedDescriptorOrder) {
             waitForConnectionClose(socket);
             return;
@@ -4887,6 +4908,7 @@ void runVhostUserProtocolTests()
             server, {.availableIndex = 9});
         queueNotificationProcessesQueue(
             server, {.reservedDescriptorFlag = true});
+        queueNotificationProcessesQueue(server, {.descriptorCycle = true});
         queueNotificationProcessesQueue(
             server, {.reservedAvailableFlag = true});
         queueNotificationProcessesQueue(

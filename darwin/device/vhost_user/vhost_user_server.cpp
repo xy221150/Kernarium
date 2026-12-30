@@ -868,6 +868,10 @@ std::vector<VhostUserServer::DescriptorSegment> VhostUserServer::descriptorChain
         sawWritable = sawWritable || writable;
         if (translate(descriptor.address, descriptor.length, false) == nullptr)
             throw std::runtime_error("virtqueue buffer is outside guest memory");
+        /* A chained command commonly has a header, data and a reply. Leave
+         * single-buffer requests alone and let longer chains grow as usual. */
+        if (visited == 0 && (descriptor.flags & protocol::descriptorNext) != 0)
+            segments.reserve(4);
         segments.push_back({
             .address = descriptor.address,
             .length = descriptor.length,
@@ -1669,14 +1673,15 @@ void VhostUserServer::logWaitingRequests() {
 
 std::vector<std::uint8_t> VhostUserServer::readRequest(
     std::span<const DescriptorSegment> segments, std::size_t requestSize) {
-    std::vector<std::uint8_t> request(requestSize);
-    std::size_t requestOffset = 0;
+    /* The request may be parked. Copy each readable byte into the owned
+     * snapshot once, without first clearing the entire payload. */
+    std::vector<std::uint8_t> request;
+    request.reserve(requestSize);
     for (const auto& segment : segments) {
         if (segment.writable || segment.length == 0)
             continue;
         auto* source = translate(segment.address, segment.length, false);
-        std::memcpy(request.data() + requestOffset, source, segment.length);
-        requestOffset += segment.length;
+        request.insert(request.end(), source, source + segment.length);
     }
     return request;
 }
