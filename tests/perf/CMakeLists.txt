@@ -87,6 +87,15 @@ endforeach()
 
 add_custom_target(performance-probe-binaries DEPENDS ${_uml_performance_probe_outputs})
 
+# The Android SDK and NDK are only needed when explicitly building this probe.
+add_custom_target(
+    android-game-scene
+    COMMAND
+        ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/build_android_scene.py --out
+        ${CMAKE_CURRENT_BINARY_DIR}/scene
+    VERBATIM
+)
+
 # The scalar ceiling is a manual benchmark, not a correctness test. Its native
 # and ideal modes share the exact labeled AArch64 body; the ideal mode feeds
 # those words to the production gadget Builder and never enters the executor.

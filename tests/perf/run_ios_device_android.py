@@ -60,6 +60,7 @@ sys.path.insert(0, str(REPOSITORY / "tools"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import android_launch_suite as launch_suite  # noqa: E402
 import android_provision  # noqa: E402
+import android_scene  # noqa: E402
 import andarium  # noqa: E402
 import ios_device  # noqa: E402
 import ios_device_alert  # noqa: E402
@@ -86,6 +87,7 @@ class Plan:
     apps: list[launch_suite.App] = field(default_factory=list)
     rounds: int = 0
     scenarios: dict[str, list[launch_suite.Scenario]] = field(default_factory=dict)
+    scene_digest: str | None = None
 
 
 def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
@@ -188,6 +190,8 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         "Kernarium/scripts/ipad-automation.py)",
     )
     parser.add_argument("--script", type=Path, help="run this POSIX shell script in the guest")
+    parser.add_argument("--scene", choices=("vulkan", "gles"), help="run one native game scene")
+    parser.add_argument("--scene-apk", type=Path, help="the android-game-scene target's test APK")
     parser.add_argument(
         "--push",
         action="append",
@@ -285,6 +289,15 @@ def prepare(options: argparse.Namespace) -> Plan:
     plan = Plan()
     if options.app is not None:
         andarium.require_launched_identifier(options.app.resolve())
+    if options.scene or options.scene_apk:
+        if not (options.scene and options.scene_apk):
+            raise andarium.AndariumError("--scene and --scene-apk go together")
+        if options.script or options.launch_app or options.push or options.start != "normal":
+            raise andarium.AndariumError("a scene needs its own normal boot")
+        try:
+            plan.scene_digest = android_scene.payload_digest(options.scene_apk)
+        except android_scene.SceneError as error:
+            raise andarium.AndariumError(str(error)) from error
     if options.script is not None:
         plan.script = options.script.resolve()
         if not plan.script.is_file():
@@ -845,7 +858,25 @@ def run_settings(options: argparse.Namespace, host_port: int) -> dict[str, str]:
         extra=parse_settings(options.setting),
     )
     andarium.require_test_instance(settings, "--setting")
+    if options.scene:
+        interval = settings.setdefault("KERNARIUM_FOOTPRINT_LOG_MS", "1000")
+        if not interval.isdecimal() or not 0 < int(interval) <= 1000:
+            raise andarium.AndariumError("a scene needs a memory sample at least once per second")
+        settings["UML_GPU_FRAME_STATS"] = "1"
     return settings
+
+
+def scene_problem(engine: str, transcript: str, lost: str | None) -> str | None:
+    if android_scene.ILLEGAL.search(transcript):
+        return "SIGILL in the guest console during the scene run"
+    if lost is not None:
+        return f"scene console could not be verified: {lost}"
+    jit = jit_record(transcript, "")
+    if engine == "jit" and (not jit["ran"] or jit["fallback"]):
+        return "the scene requested JIT but the console did not confirm a JIT run"
+    if engine == "gadgets" and jit["ran"]:
+        return "the scene requested gadgets but JIT ran"
+    return None
 
 
 # The summary's wall-clock fields taken on this Mac around a call to the device (the console's
@@ -990,6 +1021,10 @@ class Run:
             else:
                 transcript = log.read_text(errors="replace") if log.exists() else ""
             self.summary["thermal"] = andarium.thermal_record(transcript)
+            if options.scene:
+                problem = scene_problem(options.engine, transcript, lost)
+                if problem:
+                    self.problems.append(problem)
             # Whether the translated libraries were entered, for every run, at
             # every start of it: the run is judged again over its whole length
             # (a restart inside the measured work is a start of its own, and
@@ -1079,16 +1114,33 @@ class Run:
                     self.summary["provisioned"] = provision_guest(adb)
                 time.sleep(options.settle)
                 assert self.redact is not None
-                self.summary["workload"] = run_workload(
-                    adb,
-                    self.plan,
-                    options,
-                    self.artifact,
-                    started + options.timeout,
-                    self.problems,
-                    self.redact,
-                )
-        except (ios_device.DeviceError, subprocess.SubprocessError, OSError) as error:
+                if self.plan.scene_digest:
+                    require_adb_ready(adb)
+                    self.summary["workload"] = android_scene.measure(
+                        adb,
+                        options.scene,
+                        options.scene_apk,
+                        self.plan.scene_digest,
+                        options.cpus,
+                        started + options.timeout,
+                        console.transcript,
+                    )
+                else:
+                    self.summary["workload"] = run_workload(
+                        adb,
+                        self.plan,
+                        options,
+                        self.artifact,
+                        started + options.timeout,
+                        self.problems,
+                        self.redact,
+                    )
+        except (
+            android_scene.SceneError,
+            ios_device.DeviceError,
+            subprocess.SubprocessError,
+            OSError,
+        ) as error:
             self.problems.append(str(error))
         if not ready:
             return

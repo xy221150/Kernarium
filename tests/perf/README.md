@@ -116,6 +116,20 @@ one the [device route](../../docs/testing.md) reaches.
 
 ## Native graphics benchmarks
 
+- **Android game scene.** The manual `android-game-scene` target in
+  `macos-tooling` builds the [arm64 probe](../integration/android/scene/)
+  with the local Android SDK and NDK. The probe has a local test key and
+  stays outside the Android release. Run one API per boot with
+  [`run_ios_device_android.py`](run_ios_device_android.py) using
+  `--scene vulkan` or `--scene gles` and `--scene-apk` in a named test guest.
+  Both draw the same moving scene, replace the texture periodically and
+  check the palette and upload number on the Android display. The diagnostic
+  summary separates submission intervals (including texture preparation
+  and queue waits), physical display gaps, host footprint and guest memory
+  use. It samples the scene process once during rendering, guest memory immediately
+  after stopping it, and host and guest memory after a minute of recovery.
+  A console fault or a JIT fallback invalidates the run. Release qualification
+  still needs a pinned APK, paired runs and the judge's session records.
 - **RGB32 texel buffers.** `uml-kosmickrisp-rgb32-texel-bench` (manual target,
   `macos-unit-gpu`) links only the verified KosmicKrisp provider. Its
   `vulkan-queries` and `metal-whole-submit` timing domains must not be compared,

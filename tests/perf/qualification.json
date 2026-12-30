@@ -128,7 +128,7 @@
       "driver": "native-scene",
       "baselineKey": "scene-vulkan",
       "budget": {"seconds": 35},
-      "pending": "the native fly-through application is not built yet",
+      "pending": "the native scene APK and its release baseline are not pinned yet",
       "metrics": [
         {
           "id": "flushes",
@@ -198,7 +198,7 @@
       "driver": "native-scene",
       "baselineKey": "scene-gles",
       "budget": {"seconds": 35},
-      "pending": "the native fly-through application is not built yet",
+      "pending": "the native scene APK and its release baseline are not pinned yet",
       "metrics": [
         {
           "id": "flushes",

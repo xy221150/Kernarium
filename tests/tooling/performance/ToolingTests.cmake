@@ -72,6 +72,14 @@ uml_add_tooling_test(
 )
 
 uml_add_tooling_test(
+    NAME android-game-scene-contract
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/performance/test_android_scene.py
+    LABELS performance;android
+    TIMEOUT 30
+)
+
+uml_add_tooling_test(
     NAME android-launch-suite-contract
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/performance/android_launch_suite_tests.py
