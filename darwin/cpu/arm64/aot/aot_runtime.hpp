@@ -181,6 +181,7 @@ enum class Refusal : unsigned {
 	store_tracking,
 	count,
 };
+#if UML_AOT_DIAGNOSTICS
 void note_refusal(Refusal reason) noexcept;
 /* Where a diagnostics build's test hook runs: after the dispatcher read the
  * address space's sequences, before anything is looked up (nothing in a
@@ -194,6 +195,16 @@ void note_run_start() noexcept;
  * it (counted and timed in a diagnostics build only). */
 [[nodiscard]] std::uint64_t step_begin() noexcept;
 void step_end(std::uint64_t began) noexcept;
+#else
+/* Keep the empty hooks visible to both executors without link-time inlining. */
+inline namespace disabled_hooks {
+inline void note_refusal(Refusal) noexcept {}
+inline void note_run_start() noexcept {}
+[[nodiscard]] constexpr std::uint64_t learning_epoch() noexcept { return 0; }
+[[nodiscard]] constexpr std::uint64_t step_begin() noexcept { return 0; }
+inline void step_end(std::uint64_t) noexcept {}
+} // namespace disabled_hooks
+#endif
 
 /* Why AOT code returned; the first four numbers are the generator's. */
 enum class Reason : std::uint64_t {
@@ -239,7 +250,8 @@ struct CrossEntry final {
 	std::uint64_t bias;
 	const std::uint8_t *pages;
 	std::uint32_t library;
-	std::uint32_t reserved;
+	/* Offset of this library's immutable directory record in the blob. */
+	std::uint32_t record_offset;
 };
 static_assert(offsetof(CrossEntry, bias) == 16 &&
 	offsetof(CrossEntry, pages) == 24);
@@ -384,9 +396,6 @@ public:
 	[[nodiscard]] Hit find(::uml::memory::StaticGuestMemory &memory,
 		void *context, unsigned long generation, std::uint64_t code_changes,
 		std::uint64_t pc) noexcept;
-	/* The entry for `pc` in an instance find() returned, or an empty Hit. */
-	[[nodiscard]] Hit entry(std::uint32_t instance,
-		std::uint64_t pc) const noexcept;
 	/* The instances rewritten code may branch to: those usable in
 	 * `generation`, current as of the sequence find() was given (call it
 	 * after find()). */

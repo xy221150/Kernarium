@@ -191,9 +191,19 @@ struct Directory final {
 	 * must hold. */
 	std::size_t max_pages{};
 
+	[[nodiscard]] std::uint32_t record_offset(std::uint32_t index) const noexcept
+	{
+		/* The validated directory ends before the 32-bit entry offset. */
+		return static_cast<std::uint32_t>(records + record_size * index);
+	}
+
 	[[nodiscard]] Library library(std::uint32_t index) const noexcept
 	{
-		const auto base = records + record_size * index;
+		return from_record(record_offset(index));
+	}
+
+	[[nodiscard]] static Library from_record(std::size_t base) noexcept
+	{
 		return {read<std::uint64_t>(base + record_table_base),
 			read<std::uint64_t>(base + record_table_end),
 			read<std::uint32_t>(base + record_table_offset),
@@ -1478,15 +1488,14 @@ Target answer_lookup(const CrossTable *table, const CrossTable::Entry *found,
 {
 	if (found != nullptr) {
 		const auto &entry = *found;
-		const auto library = directory().library(entry.library);
-		const std::uint64_t offset = address - entry.bias;
+		const auto relative = address - entry.low;
 		/* The target's text page must have matched its stored hash; a
 		 * page not yet verified ends the entry at the branch, and the
 		 * host verifies it before the next one. */
-		if ((offset & 3U) == 0 &&
-		    entry.pages[(offset - library.table_base) / page_size] != 0) {
-			const auto native =
-				native_entry(library, (offset - library.table_base) / 4);
+		if (((address - entry.bias) & 3U) == 0 &&
+		    entry.pages[relative / page_size] != 0) {
+			const auto library = Directory::from_record(entry.record_offset);
+			const auto native = native_entry(library, relative / 4);
 			if (native != 0) {
 				UML_AOT_COUNT(cross_hits, 1);
 				return {uml_aot_blob + library.unit_offset + native, &entry};
@@ -1742,57 +1751,39 @@ void restore_choice(int choice) noexcept
 	g_state.store(choice, std::memory_order_relaxed);
 }
 
+#if UML_AOT_DIAGNOSTICS
 void note_refusal(Refusal reason) noexcept
 {
-#if UML_AOT_DIAGNOSTICS
 	counters::refusals[static_cast<std::size_t>(reason)].fetch_add(
 		1, std::memory_order_relaxed);
-#else
-	(void)reason;
-#endif
 }
 
 void note_run_start() noexcept
 {
-#if UML_AOT_DIAGNOSTICS
 	UML_AOT_SAMPLE_ENGINE_STACK();
 	if (const auto hook = g_run_hook.load(std::memory_order_acquire))
 		hook(g_run_hook_context.load(std::memory_order_relaxed));
-#endif
 }
 
 std::uint64_t learning_epoch() noexcept
 {
-#if UML_AOT_DIAGNOSTICS
 	return g_learning_epoch.load(std::memory_order_relaxed);
-#else
-	return 0;
-#endif
 }
 
 std::uint64_t step_begin() noexcept
 {
-#if UML_AOT_DIAGNOSTICS
 	return static_cast<std::uint64_t>(
 		std::chrono::duration_cast<std::chrono::nanoseconds>(
 			std::chrono::steady_clock::now().time_since_epoch()).count());
-#else
-	return 0;
-#endif
 }
 
 void step_end(std::uint64_t began) noexcept
 {
-#if UML_AOT_DIAGNOSTICS
 	counters::step_nanos.fetch_add(step_begin() - began,
 		std::memory_order_relaxed);
 	counters::steps_run.fetch_add(1, std::memory_order_relaxed);
-#else
-	(void)began;
-#endif
 }
 
-#if UML_AOT_DIAGNOSTICS
 namespace diagnostics {
 
 void set_enabled(std::optional<bool> state) noexcept
@@ -2240,7 +2231,8 @@ void Binder::link_instance(std::size_t index) noexcept
 	head = static_cast<std::uint16_t>(index + 1);
 }
 
-bool Binder::changed_since(void *context, std::uint64_t sequence,
+/* Keep the history buffers and their stack checks off a current page hit. */
+[[gnu::noinline]] bool Binder::changed_since(void *context, std::uint64_t sequence,
 	std::uint64_t low, std::uint64_t high, std::uint64_t &current) noexcept
 {
 	if (context == nullptr)
@@ -2393,11 +2385,9 @@ Binder::Verdict Binder::verify_page(
 	return Verdict::match;
 }
 
-void Binder::sync(void *context, unsigned long generation,
+[[gnu::noinline]] void Binder::sync(void *context, unsigned long generation,
 	std::uint64_t code_changes) noexcept
 {
-	if (sync_generation_ == generation && sync_changes_ == code_changes)
-		return;
 	darwin_uml_static_code_change ranges[32];
 	std::uint64_t ranges_from = 0;
 	int count = 0;
@@ -2575,7 +2565,8 @@ Hit Binder::find(::uml::memory::StaticGuestMemory &memory, void *context,
 	unsigned long generation, std::uint64_t code_changes,
 	std::uint64_t pc) noexcept
 {
-	if (!directory().valid || (pc & 3U) != 0 || tables_ == nullptr)
+	const auto &dir = directory();
+	if (!dir.valid || (pc & 3U) != 0 || tables_ == nullptr)
 		return {};
 	++ticks_;
 	UML_AOT_COUNT(page_lookups, 1);
@@ -2586,7 +2577,8 @@ Hit Binder::find(::uml::memory::StaticGuestMemory &memory, void *context,
 	}
 #endif
 	/* Every instance of the address space is current before any is used. */
-	sync(context, generation, code_changes);
+	if (sync_generation_ != generation || sync_changes_ != code_changes)
+		sync(context, generation, code_changes);
 	const auto page_va = pc & ~(page_size - 1);
 	auto &slot = pages_[((page_va >> 12) ^ generation) % page_slots_];
 	const auto tag = page_va | 1;
@@ -2638,11 +2630,11 @@ Hit Binder::find(::uml::memory::StaticGuestMemory &memory, void *context,
 		return {};
 	}
 	/* The page of `pc` must have matched its stored hash. */
-	const auto record = directory().library(instance.library);
-	const std::uint64_t page_index =
-		(pc - instance.bias - record.table_base) / page_size;
-	if (pc - instance.bias < record.table_base ||
-	    page_index >= instance.page_count) {
+	const auto record = dir.library(instance.library);
+	const auto offset = pc - instance.bias;
+	const auto relative = offset - record.table_base;
+	const auto page_index = relative / page_size;
+	if (offset < record.table_base || page_index >= instance.page_count) {
 		note_find(FindResult::no_entry, instance.library);
 		return {};
 	}
@@ -2689,30 +2681,17 @@ Hit Binder::find(::uml::memory::StaticGuestMemory &memory, void *context,
 			return {};
 		}
 	}
-	const auto found =
-		entry(static_cast<std::uint32_t>(slot.instance), pc);
-	note_find(found.native != nullptr ? FindResult::hit :
-		FindResult::no_entry, instance.library);
-	return found;
-}
-
-Hit Binder::entry(std::uint32_t instance_index,
-	std::uint64_t pc) const noexcept
-{
-	const auto &instance = instances_[instance_index];
-	if (!instance.used || instance.poisoned)
+	/* Reuse the verified instance and its directory record. The last
+	 * page may extend beyond the table of native entries. */
+	const auto native = offset < record.table_end && (offset & 3U) == 0 ?
+		native_entry(record, relative / 4) : 0U;
+	if (native == 0) {
+		note_find(FindResult::no_entry, instance.library);
 		return {};
-	const auto library = directory().library(instance.library);
-	const std::uint64_t offset = pc - instance.bias;
-	if (offset < library.table_base || offset >= library.table_end ||
-	    (offset & 3U) != 0)
-		return {};
-	const auto word = (offset - library.table_base) / 4;
-	const auto native = native_entry(library, word);
-	if (native == 0)
-		return {};
-	return {uml_aot_blob + library.unit_offset + native, instance.bias,
-		instance_index, instance.library, instance.pages};
+	}
+	note_find(FindResult::hit, instance.library);
+	return {uml_aot_blob + record.unit_offset + native, instance.bias,
+		static_cast<std::uint32_t>(slot.instance), instance.library, instance.pages};
 }
 
 const CrossTable &Binder::cross(unsigned long generation,
@@ -2737,11 +2716,12 @@ const CrossTable &Binder::cross(unsigned long generation,
 		 * entries. */
 		if (cross_.count >= CrossTable::capacity)
 			break;
-		const auto library = directory().library(instance.library);
+		const auto record = directory().record_offset(instance.library);
+		const auto library = Directory::from_record(record);
 		cross_.entries[cross_.count++] = {
 			instance.bias + library.table_base,
 			instance.bias + library.table_end, instance.bias,
-			instance.pages, instance.library, 0};
+			instance.pages, instance.library, record};
 	}
 	cross_.seal();
 	cross_generation_ = generation;

@@ -2435,6 +2435,20 @@ void another_generations_change_reaches_native_code(
 			const auto a = run_shared(*retried, c);
 			require(same(want, a.result, c) && a.stats.enters == 0 &&
 				a.stats.mutable_pages >= 1);
+			/* Backoff counts binder lookups. One JIT call can spend almost
+			 * the initial 64. Leave room for the call that starts the
+			 * backoff and two complete refused calls after the remap. */
+			std::uint64_t lookups = 0;
+			for (const auto count : a.stats.finds)
+				lookups += count;
+			std::uint64_t delay = 64;
+			for (int attempt = 0; delay < 3 * lookups; ++attempt) {
+				require(attempt < 5000);
+				const auto retry = run_shared(*retried, c);
+				require(same(want, retry.result, c) && retry.stats.enters == 0);
+				if (retry.stats.mutable_pages != 0)
+					delay = std::min<std::uint64_t>(delay * 2, 64U << 10);
+			}
 			require(darwin_uml_static_vm_activate(retried->env.generation) == 0);
 			require(darwin_uml_static_vm_map_generation(
 				retried->env.generation, reinterpret_cast<void *>(bias),
@@ -3573,14 +3587,24 @@ std::size_t run_until_stub(Executor &executor, StaticGuestMemory &memory,
 	std::size_t *interrupts = nullptr)
 {
 	std::size_t blocks = 0;
+	bool entered = false;
 	for (;; ++blocks) {
 		require(blocks < 20'000'000);
 		arm64::unmapped_code_note().clear();
-		require(executor.begin_execution(generation, cpu.pc));
+		if (!entered) {
+			require(executor.begin_execution(generation, cpu.pc));
+			entered = true;
+		}
 		std::size_t executed = 0;
 		const auto event =
 			executor.run_aot_block(cpu, memory, generation, executed);
-		executor.end_execution();
+		/* A shootdown during a native entry ends its series with
+		 * continued. Keep the reader until the next dispatch sees the
+		 * interrupt, as the engine does. Reentering takes a new snapshot. */
+		if (interrupts == nullptr || event != EngineEvent::continued) {
+			executor.end_execution();
+			entered = false;
+		}
 		if (event == EngineEvent::system_call)
 			break;
 		require(event == EngineEvent::continued ||
@@ -6049,6 +6073,15 @@ void a_ring_that_wraps_retires_the_live_instances_it_overlaps(
 		fixture_library = hit.library;
 		fixture_pages = Binder::library_pages_for_test(hit.library);
 		require(verified(hit));
+		const auto pc = bias_of(i) + fixture_pc;
+		const auto warm = binder.find(memory, context, generation, changes(), pc);
+		require(warm.native == hit.native && warm.instance == hit.instance &&
+			warm.library == hit.library && warm.bias == hit.bias && warm.pages == hit.pages);
+		require(binder.find(memory, context, generation, changes(), pc + 1).native == nullptr);
+		/* LOOP_A ends here. The gap before LOOP_B shares the verified
+		 * page but has no native entry (tools/aot/fixture.py). */
+		const auto gap = binder.find(memory, context, generation, changes(), pc + 0x10);
+		require(gap.native == nullptr && aot::find_reason() == aot::EngineReason::no_entry);
 	}
 	const auto slots_live = aot::stats().page_slots_filled;
 	require(slots_live >= slots_before + live);
@@ -6060,8 +6093,19 @@ void a_ring_that_wraps_retires_the_live_instances_it_overlaps(
 		require(cross.count == live);
 		for (std::size_t i = 0; i < cross.count; ++i)
 			live_biases.insert(cross.entries[i].bias);
-		for (std::size_t i = 0; i < live; ++i)
+		for (std::size_t i = 0; i < live; ++i) {
 			require(live_biases.count(bias_of(i)) == 1);
+			const auto pc = bias_of(i) + fixture_pc;
+			const auto hit = binder.find(memory, context, generation, changes(), pc);
+			const auto target = cross.lookup(&cross, pc);
+			require(target.native != nullptr && target.native == hit.native);
+			require(target.entry != nullptr && target.entry->bias == hit.bias);
+			require(target.entry->pages == hit.pages);
+			require(cross.lookup(&cross, pc + 1).native == nullptr);
+			require(cross.lookup(&cross, pc + 0x10).native == nullptr);
+		}
+		const auto end = cross.entries[0].high;
+		require(binder.find(memory, context, generation, changes(), end).native == nullptr);
 	}
 	/* Bind the largest library until the ring wraps. */
 	std::size_t evicted_by_binds = 0;
@@ -6086,6 +6130,10 @@ void a_ring_that_wraps_retires_the_live_instances_it_overlaps(
 		for (std::size_t i = 0; i < cross.count; ++i)
 			for (std::size_t j = 0; j < live; ++j)
 				require(cross.entries[i].bias != bias_of(j));
+		for (std::size_t i = 0; i < live; ++i) {
+			const auto evicted = cross.lookup(&cross, bias_of(i) + fixture_pc);
+			require(evicted.native == nullptr && evicted.entry == nullptr);
+		}
 	}
 	for (std::size_t i = 0; i < live; ++i)
 		require(!binder.holds_for_test(generation, fixture_library,
@@ -6104,6 +6152,9 @@ void a_ring_that_wraps_retires_the_live_instances_it_overlaps(
 		for (std::size_t i = 0; i < cross.count; ++i)
 			listed = listed || cross.entries[i].bias == bias_of(0);
 		require(listed);
+		const auto rebound = cross.lookup(&cross, bias_of(0) + fixture_pc);
+		require(rebound.native == again.native);
+		require(rebound.entry != nullptr && rebound.entry->pages == again.pages);
 	}
 	require(darwin_uml_static_vm_execution_context_end(context) == 0);
 	darwin_uml_static_vm_execution_context_destroy(context);

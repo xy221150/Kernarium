@@ -141,12 +141,12 @@ public:
 		std::uint64_t code_changes, std::uint64_t mapping_changes,
 		std::size_t &executed)
 	{
+#if UML_AOT_DIAGNOSTICS
 		if (state.learning_epoch != learning_epoch()) {
 			state.learning_epoch = learning_epoch();
 			state.retry_pc = 1;
 			state.shorts.fill(EntryState::ShortSlot{});
 		}
-#if UML_AOT_DIAGNOSTICS
 		namespace diag = diagnostics;
 		auto give_up = diag::EngineReason::no_progress;
 		unsigned finds = 0;
@@ -367,13 +367,14 @@ public:
 			} else {
 				advanced = true;
 			}
-			/* What run_block checks on entry is rechecked here before the
-			 * next entry; any change returns to it. */
+			if (spent >= Host::entry_budget() || entered >= series_entries ||
+			    host.single_step())
+				break;
+			/* Only a series that can continue needs another snapshot.
+			 * The dispatcher checks again on every new series. */
 			const auto now = darwin_uml_static_vm_execution_context_sequences(
 				host.execution_context());
-			if (spent >= Host::entry_budget() || entered >= series_entries ||
-			    host.single_step() ||
-			    now.execution_interrupt != 0U ||
+			if (now.execution_interrupt != 0U ||
 			    now.code_changes != code_changes ||
 			    now.mapping_changes != mapping_changes ||
 			    cpu.svcr != 0U ||

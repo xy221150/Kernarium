@@ -148,12 +148,6 @@ void restore_choice(int) noexcept {}
 
 Footprint footprint() noexcept { return {}; }
 
-void note_refusal(Refusal) noexcept {}
-void note_run_start() noexcept {}
-std::uint64_t learning_epoch() noexcept { return 0; }
-std::uint64_t step_begin() noexcept { return 0; }
-void step_end(std::uint64_t) noexcept {}
-
 Binder::Binder() noexcept = default;
 Binder::~Binder() = default;
 
