@@ -1880,10 +1880,9 @@ void VhostUserServer::runKeyedRequests() {
              * once the ring is enabled again, in its place. */
             if (behind || entry.queueIndex >= queues_.size() ||
                 !queues_[entry.queueIndex].enabled ||
-                !std::all_of(entry.keys.begin(), entry.keys.end(),
-                    [this](std::uint64_t key) {
-                        return device_->parkedMayRun(key, keyedKeys_[key]);
-                    })) {
+                !std::all_of(entry.keys.begin(), entry.keys.end(), [this](std::uint64_t key) {
+                    return device_->parkedMayRun(key, keyedKeys_[key]);
+                })) {
                 stays();
                 continue;
             }
@@ -3151,12 +3150,12 @@ struct InProcessVhostUserService::ThreadState {
     std::shared_ptr<uml::virtio::SharedMemoryRegions> sharedMemoryRegions;
     std::shared_ptr<RequestGate> requestGate;
     UniqueDescriptor serverEnd;
-    std::atomic_bool stopRequested {};
-    std::atomic<std::uintptr_t> threadToken {};
+    std::atomic_bool stopRequested{};
+    std::atomic<std::uintptr_t> threadToken{};
     std::mutex mutex;
     std::condition_variable changed;
-    bool ready {};
-    bool finished {};
+    bool ready{};
+    bool finished{};
     std::exception_ptr failure;
 };
 
@@ -3255,7 +3254,8 @@ void InProcessVhostUserService::stop() noexcept {
         thread_.join();
 }
 
-bool InProcessVhostUserService::joinBefore(std::chrono::steady_clock::time_point deadline) noexcept {
+bool InProcessVhostUserService::joinBefore(
+    std::chrono::steady_clock::time_point deadline) noexcept {
     requestStop();
     if (!thread_.joinable())
         return true;

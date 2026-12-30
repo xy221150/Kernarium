@@ -4,20 +4,15 @@
 
 namespace uml::gpu {
 
-PresentPacer::PresentPacer(Parameters parameters)
-    : parameters_(parameters)
-{
-}
+PresentPacer::PresentPacer(Parameters parameters) : parameters_(parameters) {}
 
-unsigned PresentPacer::rateForCeiling(double ceiling) noexcept
-{
+unsigned PresentPacer::rateForCeiling(double ceiling) noexcept {
     /* Any ceiling under the 120 step's is the 60 step: a mode that states 47
      * (a size too large for even a 60 Hz timing) is shown whole by it. */
     return ceiling >= highStepMinimumCeiling ? 120 : 60;
 }
 
-LinkFrameRate PresentPacer::rangeFor(unsigned rate) noexcept
-{
+LinkFrameRate PresentPacer::rangeFor(unsigned rate) noexcept {
     /* The top step asks for a range that cannot be met by 60, so that iOS
      * gives a ProMotion screen its fastest rate (Apple's guidance for
      * content that wants it); the 60 step states one rate. */
@@ -26,14 +21,11 @@ LinkFrameRate PresentPacer::rangeFor(unsigned rate) noexcept
     return {60.0F, 60.0F, 60.0F};
 }
 
-unsigned PresentPacer::rate() const noexcept
-{
+unsigned PresentPacer::rate() const noexcept {
     return rate_;
 }
 
-LinkFrameRate PresentPacer::wake(
-    double now, std::uint64_t guestFrames, double ceiling) noexcept
-{
+LinkFrameRate PresentPacer::wake(double now, std::uint64_t guestFrames, double ceiling) noexcept {
     first_ = 0;
     count_ = 0;
     /* The evidence and the last change are those of the burst before. */
@@ -46,8 +38,7 @@ LinkFrameRate PresentPacer::wake(
 }
 
 void PresentPacer::drew(
-    bool unavailable, double drawableWaitSeconds, std::uint64_t frame) noexcept
-{
+    bool unavailable, double drawableWaitSeconds, std::uint64_t frame) noexcept {
     if (!unavailable) {
         retryOwed_ = false;
         retries_ = 0;
@@ -73,32 +64,27 @@ void PresentPacer::drew(
         ++retries_;
 }
 
-bool PresentPacer::retryOwed() const noexcept
-{
+bool PresentPacer::retryOwed() const noexcept {
     return retryOwed_;
 }
 
-DrawableBudget PresentPacer::drawableBudget() const noexcept
-{
+DrawableBudget PresentPacer::drawableBudget() const noexcept {
     const double left = parameters_.maximumDrawableWaitSeconds - drawableWait_;
     return {budgetFrame_, left > 0.0 ? left : 0.0, parameters_.maximumDrawableWaitSeconds};
 }
 
-bool PresentPacer::arrangeRetry() noexcept
-{
+bool PresentPacer::arrangeRetry() noexcept {
     if (!retryOwed_ || retryArranged_)
         return false;
     retryArranged_ = true;
     return true;
 }
 
-void PresentPacer::retryDelayRan() noexcept
-{
+void PresentPacer::retryDelayRan() noexcept {
     retryArranged_ = false;
 }
 
-void PresentPacer::remember(double now, std::uint64_t guestFrames) noexcept
-{
+void PresentPacer::remember(double now, std::uint64_t guestFrames) noexcept {
     if (count_ == 0) {
         counted_ = 0;
     } else if (guestFrames > lastGuestFrames_) {
@@ -112,8 +98,8 @@ void PresentPacer::remember(double now, std::uint64_t guestFrames) noexcept
          * on it does not depend on how many frames come at once. */
         const double slots = (now - lastTime_) * parameters_.displayFramesPerSecond + 0.75;
         const double least = static_cast<double>(parameters_.framesCountedPerTick);
-        const std::uint64_t most = slots > least ? static_cast<std::uint64_t>(slots)
-                                                 : parameters_.framesCountedPerTick;
+        const std::uint64_t most =
+            slots > least ? static_cast<std::uint64_t>(slots) : parameters_.framesCountedPerTick;
         const std::uint64_t arrived = guestFrames - lastGuestFrames_;
         counted_ += arrived < most ? arrived : most;
     }
@@ -127,8 +113,7 @@ void PresentPacer::remember(double now, std::uint64_t guestFrames) noexcept
     ++count_;
 }
 
-bool PresentPacer::fastRun() const noexcept
-{
+bool PresentPacer::fastRun() const noexcept {
     /* Five ticks at 60 Hz carry seven or eight frames at 90 Hz. A single
      * catch-up tick adds at most one to a steady five. Check both halves
      * separately, and exclude a slow link carrying several ticks' work. */
@@ -149,8 +134,7 @@ bool PresentPacer::fastRun() const noexcept
 }
 
 std::optional<double> PresentPacer::framesPerSecond(
-    double now, double window, double minimumSpan) const noexcept
-{
+    double now, double window, double minimumSpan) const noexcept {
     if (count_ < 2)
         return std::nullopt;
     const Sample newest = samples_[(first_ + count_ - 1U) % capacity];
@@ -173,11 +157,7 @@ std::optional<double> PresentPacer::framesPerSecond(
 }
 
 PresentPacer::Decision PresentPacer::tick(
-    double now,
-    std::uint64_t guestFrames,
-    bool frameWaiting,
-    double ceiling) noexcept
-{
+    double now, std::uint64_t guestFrames, bool frameWaiting, double ceiling) noexcept {
     remember(now, guestFrames);
     Decision decision;
     unsigned next = rate_;
@@ -186,8 +166,8 @@ PresentPacer::Decision PresentPacer::tick(
      * one over a second, and would otherwise take the link down as it rises,
      * tick after tick. The step is supported down to the fall threshold, which
      * is under the rise one by more than the measure's frame. */
-    const auto rise = framesPerSecond(
-        now, parameters_.riseWindowSeconds, parameters_.riseMinimumSpanSeconds);
+    const auto rise =
+        framesPerSecond(now, parameters_.riseWindowSeconds, parameters_.riseMinimumSpanSeconds);
     /* Only accelerate out of a slow scene: a steady 60 can be a tick's
      * count short at the window boundary. Leave that case and the rates
      * near the ordinary threshold to the full window. */

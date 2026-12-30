@@ -17,21 +17,17 @@
 
 namespace uml::cpu::arm64 {
 
-[[nodiscard]] JitCacheValidationResult
-JitExecutor::Implementation::validate_stale_block(
-    const CompiledBlock &block, std::uint64_t changes,
-    StaticGuestMemory &memory) {
+[[nodiscard]] JitCacheValidationResult JitExecutor::Implementation::validate_stale_block(
+    const CompiledBlock& block, std::uint64_t changes, StaticGuestMemory& memory) {
   /* The saved units are the block's guest words, or for T32 its halfwords,
    * read where the key says they lie (aarch32/guest_key.hpp). */
-  const auto isa = aarch32::key_isa(block.key);
-  const std::size_t unit_limit =
-      isa == aarch32::GuestIsa::t32 ? 2 * maximum_block_instructions
-                                    : maximum_block_instructions;
-  if (block.instruction_count == 0 ||
-      block.instruction_count > maximum_block_instructions ||
-      block.saved_units == 0 || block.saved_units > unit_limit ||
-      block.saved_guest_words == nullptr)
-    return JitCacheValidationResult::mismatch;
+    const auto isa = aarch32::key_isa(block.key);
+    const std::size_t unit_limit =
+        isa == aarch32::GuestIsa::t32 ? 2 * maximum_block_instructions : maximum_block_instructions;
+    if (block.instruction_count == 0 || block.instruction_count > maximum_block_instructions ||
+        block.saved_units == 0 || block.saved_units > unit_limit ||
+        block.saved_guest_words == nullptr)
+        return JitCacheValidationResult::mismatch;
 
   /*
    * This runs on every stale hit in production builds, so it fetches
@@ -44,23 +40,22 @@ JitExecutor::Implementation::validate_stale_block(
    * word-at-a-time path over that run rather than reporting either outcome
    * for the whole span.
    */
-  constexpr std::uint64_t guest_page_size = DARWIN_UML_GUEST_PAGE_SIZE;
-  GuestWordBuffer fetched{};
-  switch (aarch32::validate_guest_units(
-      block.key, block.saved_units,
-      reinterpret_cast<const std::byte *>(block.saved_guest_words),
-      std::as_writable_bytes(std::span{fetched}), guest_page_size,
-      [&memory](std::uint64_t address, std::span<std::byte> bytes) {
-        return memory.fetch(address, bytes);
-      },
-      true)) {
-  case aarch32::GuestValidation::match:
-    break;
-  case aarch32::GuestValidation::mismatch:
-    return JitCacheValidationResult::mismatch;
-  case aarch32::GuestValidation::fault:
-    return JitCacheValidationResult::fault;
-  }
+    constexpr std::uint64_t guest_page_size = DARWIN_UML_GUEST_PAGE_SIZE;
+    GuestWordBuffer fetched{};
+    switch (aarch32::validate_guest_units(
+        block.key, block.saved_units, reinterpret_cast<const std::byte*>(block.saved_guest_words),
+        std::as_writable_bytes(std::span{fetched}), guest_page_size,
+        [&memory](std::uint64_t address, std::span<std::byte> bytes) {
+            return memory.fetch(address, bytes);
+        },
+        true)) {
+    case aarch32::GuestValidation::match:
+        break;
+    case aarch32::GuestValidation::mismatch:
+        return JitCacheValidationResult::mismatch;
+    case aarch32::GuestValidation::fault:
+        return JitCacheValidationResult::fault;
+    }
 
   /*
    * The exact-byte proof is useful only for the sequence whose transition
@@ -68,261 +63,238 @@ JitExecutor::Implementation::validate_stale_block(
    * sequence snapshot must leave the old link inactive and retry through
    * the normal miss path.
    */
-  const auto current =
-      darwin_uml_static_vm_execution_context_sequences(execution_context_);
-  if (current.execution_interrupt != 0 ||
-      current.mapping_changes != mapping_changes_ ||
-      current.code_changes != changes)
-    return JitCacheValidationResult::sequence_race;
-  return JitCacheValidationResult::hit;
+    const auto current = darwin_uml_static_vm_execution_context_sequences(execution_context_);
+    if (current.execution_interrupt != 0 || current.mapping_changes != mapping_changes_ ||
+        current.code_changes != changes)
+        return JitCacheValidationResult::sequence_race;
+    return JitCacheValidationResult::hit;
 }
 
 [[nodiscard]] bool JitExecutor::Implementation::holds_saved_words(
-    const CompiledBlock &block, std::span<const std::byte> fetched) noexcept {
-  return block.saved_guest_words != nullptr &&
-         std::memcmp(block.saved_guest_words, fetched.data(),
-                     fetched.size()) == 0;
+    const CompiledBlock& block, std::span<const std::byte> fetched) noexcept {
+    return block.saved_guest_words != nullptr &&
+        std::memcmp(block.saved_guest_words, fetched.data(), fetched.size()) == 0;
 }
 
-[[nodiscard]] CompiledBlock *JitExecutor::Implementation::find(unsigned long generation,
-                                  std::uint64_t changes, std::uint64_t key,
-                                  StaticGuestMemory &memory) {
-  const auto set_index = cache_index(generation, key, geometry_.cache_sets);
-  auto &set = (*block_cache_)[set_index];
-  CompiledBlock *stale{};
-  for (auto &block : set.ways) {
+[[nodiscard]] CompiledBlock* JitExecutor::Implementation::find(
+    unsigned long generation, std::uint64_t changes, std::uint64_t key, StaticGuestMemory& memory) {
+    const auto set_index = cache_index(generation, key, geometry_.cache_sets);
+    auto& set = (*block_cache_)[set_index];
+    CompiledBlock* stale{};
+    for (auto& block : set.ways) {
     /* Most other ways belong to the same address space and code
      * sequence. Reject them on their translation key alone. */
-    if (block.key != key || block.generation != generation ||
-        block.function == nullptr)
-      continue;
-    if (block.code_changes == changes) {
-      block.stamp = ++stamp_;
-      activate_link(block);
-      return &block;
+        if (block.key != key || block.generation != generation || block.function == nullptr)
+            continue;
+        if (block.code_changes == changes) {
+            block.stamp = ++stamp_;
+            activate_link(block);
+            return &block;
+        }
+        if (stale == nullptr || block.stamp > stale->stamp)
+            stale = &block;
     }
-    if (stale == nullptr || block.stamp > stale->stamp)
-      stale = &block;
-  }
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-  if (!reuse_validated_stale_blocks_ || stale == nullptr)
+    if (!reuse_validated_stale_blocks_ || stale == nullptr)
 #else
-  if (stale == nullptr)
+    if (stale == nullptr)
 #endif
-    return nullptr;
+        return nullptr;
 
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-  ++cache_validation_diagnostics_.validation_attempts;
+    ++cache_validation_diagnostics_.validation_attempts;
 #endif
-  switch (validate_stale_block(*stale, changes, memory)) {
-  case JitCacheValidationResult::hit:
+    switch (validate_stale_block(*stale, changes, memory)) {
+    case JitCacheValidationResult::hit:
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-    ++cache_validation_diagnostics_.validation_hits;
+        ++cache_validation_diagnostics_.validation_hits;
 #endif
-    stale->code_changes = changes;
-    stale->stamp = ++stamp_;
-    activate_link(*stale);
-    return stale;
-  case JitCacheValidationResult::mismatch:
+        stale->code_changes = changes;
+        stale->stamp = ++stamp_;
+        activate_link(*stale);
+        return stale;
+    case JitCacheValidationResult::mismatch:
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-    ++cache_validation_diagnostics_.validation_mismatches;
+        ++cache_validation_diagnostics_.validation_mismatches;
     /* A block with no saved words mismatches whatever it holds, so only a
      * block that was compared and found changed is a ranged miss. */
-    cache_validation_diagnostics_.link_ranged_misses +=
-        stale->saved_guest_words != nullptr && stale->link != nullptr &&
-        stale->link->allowed_selectors != 0 &&
-        stale->link->activation_epoch == link_epoch_;
+        cache_validation_diagnostics_.link_ranged_misses += stale->saved_guest_words != nullptr &&
+            stale->link != nullptr && stale->link->allowed_selectors != 0 &&
+            stale->link->activation_epoch == link_epoch_;
 #endif
-    discard_cached_block(*stale);
-    break;
-  case JitCacheValidationResult::fault:
+        discard_cached_block(*stale);
+        break;
+    case JitCacheValidationResult::fault:
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-    ++cache_validation_diagnostics_.validation_faults;
+        ++cache_validation_diagnostics_.validation_faults;
 #endif
-    discard_cached_block(*stale);
-    break;
-  case JitCacheValidationResult::sequence_race:
+        discard_cached_block(*stale);
+        break;
+    case JitCacheValidationResult::sequence_race:
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-    ++cache_validation_diagnostics_.validation_sequence_races;
+        ++cache_validation_diagnostics_.validation_sequence_races;
 #endif
-    break;
-  }
-  return nullptr;
+        break;
+    }
+    return nullptr;
 }
 
-void JitExecutor::Implementation::discard_cached_block(
-    CompiledBlock &block) noexcept {
+void JitExecutor::Implementation::discard_cached_block(CompiledBlock& block) noexcept {
   /* The links retain code and their own metadata, never a pointer to the
    * validation copy. T32 saves halfwords packed two to a word. */
-  if (block.saved_guest_words != nullptr) {
-    const auto words = aarch32::key_isa(block.key) == aarch32::GuestIsa::t32
-                           ? (block.saved_units + 1U) / 2U
-                           : block.saved_units;
-    const auto offset = static_cast<std::size_t>(
-        block.saved_guest_words - saved_words_.get());
-    if (words != 0 && words <= free_saved_words_.size() &&
-        offset < std::numeric_limits<std::uint32_t>::max()) {
-      auto &head = free_saved_words_[words - 1U];
-      saved_words_[offset] = head;
-      head = static_cast<std::uint32_t>(offset + 1U);
+    if (block.saved_guest_words != nullptr) {
+        const auto words = aarch32::key_isa(block.key) == aarch32::GuestIsa::t32
+            ? (block.saved_units + 1U) / 2U
+            : block.saved_units;
+        const auto offset = static_cast<std::size_t>(block.saved_guest_words - saved_words_.get());
+        if (words != 0 && words <= free_saved_words_.size() &&
+            offset < std::numeric_limits<std::uint32_t>::max()) {
+            auto& head = free_saved_words_[words - 1U];
+            saved_words_[offset] = head;
+            head = static_cast<std::uint32_t>(offset + 1U);
+        }
     }
-  }
-  block = {};
+    block = {};
 }
 
-[[nodiscard]] CompiledBlock *JitExecutor::Implementation::replacement(
+[[nodiscard]] CompiledBlock* JitExecutor::Implementation::replacement(
     unsigned long generation, std::uint64_t changes, std::uint64_t key) {
-  const auto set_index = cache_index(generation, key, geometry_.cache_sets);
-  auto &set = (*block_cache_)[set_index];
-  std::size_t selected_way = 0;
-  for (std::size_t way = 0; way < set.ways.size(); ++way) {
+    const auto set_index = cache_index(generation, key, geometry_.cache_sets);
+    auto& set = (*block_cache_)[set_index];
+    std::size_t selected_way = 0;
+    for (std::size_t way = 0; way < set.ways.size(); ++way) {
     /* Populate a partly full set in search order. */
-    if (set.ways[way].function == nullptr) {
-      selected_way = way;
-      break;
+        if (set.ways[way].function == nullptr) {
+            selected_way = way;
+            break;
+        }
+        if (set.ways[way].stamp < set.ways[selected_way].stamp)
+            selected_way = way;
     }
-    if (set.ways[way].stamp < set.ways[selected_way].stamp)
-      selected_way = way;
-  }
-  auto *selected = &set.ways[selected_way];
+    auto* selected = &set.ways[selected_way];
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-  cache_validation_diagnostics_.cache_replacements +=
-      selected->function != nullptr;
+    cache_validation_diagnostics_.cache_replacements += selected->function != nullptr;
 #endif
-  discard_cached_block(*selected);
-  selected->generation = generation;
-  selected->code_changes = changes;
-  selected->key = key;
-  selected->stamp = ++stamp_;
-  return selected;
+    discard_cached_block(*selected);
+    selected->generation = generation;
+    selected->code_changes = changes;
+    selected->key = key;
+    selected->stamp = ++stamp_;
+    return selected;
 }
 
-CompiledBlock &JitExecutor::Implementation::store_native(unsigned long generation, std::uint64_t changes,
-                            std::uint64_t key, JitFunction function,
-                            std::uintptr_t internal_entry,
-                            JitBlockLink *target_link,
-                            std::span<const JitRelocation> relocations,
-                            std::size_t direct_link_refusals,
-                            std::span<const std::uint32_t> guest_words,
-                            std::size_t instruction_count, std::size_t units,
-                            std::uint64_t memory_write_mask,
-                            std::uint64_t direct_memory_write_mask,
-                            bool accesses_fp_state, bool link_target_safe,
-                            bool native_fp,
-                            bool guest_illegal
-) {
+CompiledBlock& JitExecutor::Implementation::store_native(unsigned long generation,
+    std::uint64_t changes, std::uint64_t key, JitFunction function, std::uintptr_t internal_entry,
+    JitBlockLink* target_link, std::span<const JitRelocation> relocations,
+    std::size_t direct_link_refusals, std::span<const std::uint32_t> guest_words,
+    std::size_t instruction_count, std::size_t units, std::uint64_t memory_write_mask,
+    std::uint64_t direct_memory_write_mask, bool accesses_fp_state, bool link_target_safe,
+    bool native_fp, bool guest_illegal) {
 #if !UML_JIT_RUNTIME_DIAGNOSTICS
-  (void)direct_link_refusals;
+    (void)direct_link_refusals;
 #endif
-  auto &block = *replacement(generation, changes, key);
-  std::uint32_t *saved = nullptr;
+    auto& block = *replacement(generation, changes, key);
+    std::uint32_t* saved = nullptr;
   /* Use an exact fit first. The untouched tail can then serve a later
    * block of any length without splitting a discarded span. */
-  if (!guest_words.empty() && guest_words.size() <= free_saved_words_.size()) {
-    auto &head = free_saved_words_[guest_words.size() - 1U];
-    if (head != 0) {
-      saved = saved_words_.get() + (head - 1U);
-      head = *saved;
+    if (!guest_words.empty() && guest_words.size() <= free_saved_words_.size()) {
+        auto& head = free_saved_words_[guest_words.size() - 1U];
+        if (head != 0) {
+            saved = saved_words_.get() + (head - 1U);
+            head = *saved;
+        }
     }
-  }
-  if (saved == nullptr &&
-      guest_words.size() <= saved_words_capacity_ - saved_words_used_) {
-    saved = saved_words_.get() + saved_words_used_;
-    saved_words_used_ += guest_words.size();
-  }
-  if (saved != nullptr) {
-    std::copy(guest_words.begin(), guest_words.end(), saved);
-    block.saved_guest_words = saved;
-  }
+    if (saved == nullptr && guest_words.size() <= saved_words_capacity_ - saved_words_used_) {
+        saved = saved_words_.get() + saved_words_used_;
+        saved_words_used_ += guest_words.size();
+    }
+    if (saved != nullptr) {
+        std::copy(guest_words.begin(), guest_words.end(), saved);
+        block.saved_guest_words = saved;
+    }
 #if UML_JIT_RUNTIME_DIAGNOSTICS || UML_JIT_MEASUREMENT
-  else {
+    else {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-    ++cache_validation_diagnostics_.saved_word_shortfalls;
+        ++cache_validation_diagnostics_.saved_word_shortfalls;
 #endif
 #if UML_JIT_MEASUREMENT
-    ++measurement_.saved_word_shortfalls;
+        ++measurement_.saved_word_shortfalls;
 #endif
-  }
+    }
 #endif
-  block.function = function;
-  block.internal_entry = internal_entry;
-  block.link = target_link;
+    block.function = function;
+    block.internal_entry = internal_entry;
+    block.link = target_link;
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-  cache_validation_diagnostics_.target_link_refusals +=
-      block.link == nullptr;
-  cache_validation_diagnostics_.direct_link_refusals +=
-      direct_link_refusals;
-  if (links_.size() >
-      cache_validation_diagnostics_.direct_link_table_high_water)
-    cache_validation_diagnostics_.direct_link_table_high_water =
-        links_.size();
+    cache_validation_diagnostics_.target_link_refusals += block.link == nullptr;
+    cache_validation_diagnostics_.direct_link_refusals += direct_link_refusals;
+    if (links_.size() > cache_validation_diagnostics_.direct_link_table_high_water)
+        cache_validation_diagnostics_.direct_link_table_high_water = links_.size();
 #endif
-  block.instruction_count = instruction_count;
-  block.saved_units = static_cast<std::uint8_t>(units);
-  block.memory_write_mask = memory_write_mask;
-  block.direct_memory_write_mask = direct_memory_write_mask;
-  block.accesses_fp_state = accesses_fp_state;
-  block.link_target_safe = link_target_safe;
-  block.native_fp = native_fp;
-  block.guest_illegal = guest_illegal;
+    block.instruction_count = instruction_count;
+    block.saved_units = static_cast<std::uint8_t>(units);
+    block.memory_write_mask = memory_write_mask;
+    block.direct_memory_write_mask = direct_memory_write_mask;
+    block.accesses_fp_state = accesses_fp_state;
+    block.link_target_safe = link_target_safe;
+    block.native_fp = native_fp;
+    block.guest_illegal = guest_illegal;
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-  ++cache_validation_diagnostics_.translations;
+    ++cache_validation_diagnostics_.translations;
 #endif
-  for (const auto &relocation : relocations)
-    if (relocation.kind == JitRelocationKind::direct_link)
-      refresh_cached_link_target(relocation.key);
-  activate_link(block);
-  return block;
+    for (const auto& relocation : relocations)
+        if (relocation.kind == JitRelocationKind::direct_link)
+            refresh_cached_link_target(relocation.key);
+    activate_link(block);
+    return block;
 }
 
 void JitExecutor::Implementation::clear_cache() noexcept {
 #if UML_JIT_MEASUREMENT
-  ++measurement_.cache_clears;
-  measurement_.link_records_at_clear += links_.size();
+    ++measurement_.cache_clears;
+    measurement_.link_records_at_clear += links_.size();
 #endif
-  v2_vectors_warm_ = 0;
-  for (auto &set : *block_cache_)
-    set = {};
-  const auto generation = link_generation_;
-  const auto changes = link_code_changes_;
-  const auto initialized = link_sequence_initialized_;
-  for (auto &context : link_contexts_) {
-    link_context_ = &context;
-    deactivate_indirect_links();
-    discard_links();
-  }
-  link_contexts_ = {};
-  link_context_ = nullptr;
-  links_.clear();
-  indirect_links_.clear();
-  if (indirect_targets_ != nullptr)
-    std::fill_n(indirect_targets_.get(), jit_indirect_target_count,
-                JitIndirectTarget{});
-  pending_indirect_ = {};
-  tracked_store_arena_.reset();
+    v2_vectors_warm_ = 0;
+    for (auto& set : *block_cache_)
+        set = {};
+    const auto generation = link_generation_;
+    const auto changes = link_code_changes_;
+    const auto initialized = link_sequence_initialized_;
+    for (auto& context : link_contexts_) {
+        link_context_ = &context;
+        deactivate_indirect_links();
+        discard_links();
+    }
+    link_contexts_ = {};
+    link_context_ = nullptr;
+    links_.clear();
+    indirect_links_.clear();
+    if (indirect_targets_ != nullptr)
+        std::fill_n(indirect_targets_.get(), jit_indirect_target_count, JitIndirectTarget{});
+    pending_indirect_ = {};
+    tracked_store_arena_.reset();
   /* The cold stubs of the cleared units go with them, and the links between
    * them (the arena's code is discarded next, so no patched word is
    * written). */
-  if (v2_context_ != nullptr) {
-    v2_context_->sites.clear();
-    v2_context_->links->reset();
+    if (v2_context_ != nullptr) {
+        v2_context_->sites.clear();
+        v2_context_->links->reset();
 #if UML_JIT_MEASUREMENT
-    v2_measure_clear();
+        v2_measure_clear();
 #endif
-  }
+    }
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-  v2_unit_kinds_.clear();
+    v2_unit_kinds_.clear();
 #endif
-  saved_words_used_ = 0;
-  free_saved_words_ = {};
-  link_generation_ = 0;
-  link_code_changes_ = 0;
-  ::uml::platform::noteJitUnlinkedHits(unlinked_hits_ %
-                                       a32_unlinked_hit_batch);
-  unlinked_hits_ = 0;
-  link_sequence_initialized_ = false;
-  if (initialized)
-    prepare_links(generation, changes);
+    saved_words_used_ = 0;
+    free_saved_words_ = {};
+    link_generation_ = 0;
+    link_code_changes_ = 0;
+    ::uml::platform::noteJitUnlinkedHits(unlinked_hits_ % a32_unlinked_hit_batch);
+    unlinked_hits_ = 0;
+    link_sequence_initialized_ = false;
+    if (initialized)
+        prepare_links(generation, changes);
 }
 
 } // namespace uml::cpu::arm64

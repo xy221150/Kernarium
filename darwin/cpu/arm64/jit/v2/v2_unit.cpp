@@ -446,8 +446,8 @@ bool UnitBuilder::room_for_finish() const noexcept {
 	 * words), each back-edge target's exit (6) and each stub that is not
 	 * already in the unit (3 and 1). */
     const auto stubs = pending_count_ - inline_site_count_;
-    const auto words = 6U + 8U * cold_exit_count_ + 6U * back_edge_test_count_ +
-        (short_stubs_ ? 2U : 3U) * stubs;
+    const auto words =
+        6U + 8U * cold_exit_count_ + 6U * back_edge_test_count_ + (short_stubs_ ? 2U : 3U) * stubs;
     const auto fixups = 3U + cold_exit_count_ + back_edge_test_count_ + stubs;
     return !failed_ && count_ + words <= word_limit_ && fixups_.size() + fixups <= fixup_capacity;
 }

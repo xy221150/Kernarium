@@ -18,9 +18,9 @@ inline constexpr double highStepMinimumCeiling = 100.0;
 /* What a display link asks the system for, in frames per second: the
  * minimum, the maximum and the preferred rate of a CAFrameRateRange. */
 struct LinkFrameRate {
-    float minimum {};
-    float maximum {};
-    float preferred {};
+    float minimum{};
+    float maximum{};
+    float preferred{};
 
     [[nodiscard]] bool operator==(const LinkFrameRate&) const = default;
 };
@@ -33,18 +33,16 @@ struct LinkFrameRate {
  * draw has tried. The draw asks the layer for a drawable only while the
  * allowance for the frame it claimed is above zero. */
 struct DrawableBudget {
-    std::uint64_t frame {};
-    double left {};
-    double whole {};
+    std::uint64_t frame{};
+    double left{};
+    double whole{};
 
-    [[nodiscard]] double allowanceFor(std::uint64_t claimed) const noexcept
-    {
+    [[nodiscard]] double allowanceFor(std::uint64_t claimed) const noexcept {
         return claimed == frame ? left : whole;
     }
 
     /* A draw that nobody paces asks as it always did. */
-    [[nodiscard]] static constexpr DrawableBudget unlimited() noexcept
-    {
+    [[nodiscard]] static constexpr DrawableBudget unlimited() noexcept {
         return {0, 0.0, 1e9};
     }
 };
@@ -134,33 +132,33 @@ class PresentPacer final {
 public:
     struct Parameters {
         /* How long without a frame before the link sleeps. */
-        double idleSeconds {0.1};
+        double idleSeconds{0.1};
         /* The windows a rise and a fall are judged over, and the least span
          * of samples that says a rate: a window the link has not lived yet
          * (it woke a moment ago) waits for it. */
-        double riseWindowSeconds {1.0};
-        double riseMinimumSpanSeconds {0.5};
-        double fallWindowSeconds {2.0};
-        double fallMinimumSpanSeconds {1.0};
+        double riseWindowSeconds{1.0};
+        double riseMinimumSpanSeconds{0.5};
+        double fallWindowSeconds{2.0};
+        double fallMinimumSpanSeconds{1.0};
         /* A rate in frames a second: at or above this the guest renders
          * faster than the 60 step shows, and the link rises to the 120 step.
          * It stays there while the rise measure holds this ... */
-        double riseToHigh {62.5};
+        double riseToHigh{62.5};
         /* ... and falls from it when that measure does not and the fall
          * measure is below this. */
-        double fallFromHigh {61.0};
+        double fallFromHigh{61.0};
         /* The frames a second the display can show at most: the 120 step. A
          * tick counts no more of the frames that arrived since the one before
          * it than its time holds at this rate, and no fewer than
          * `framesCountedPerTick` of them (see `remember`). */
-        double displayFramesPerSecond {120.0};
-        unsigned framesCountedPerTick {2};
+        double displayFramesPerSecond{120.0};
+        unsigned framesCountedPerTick{2};
         /* The least time between two step changes. */
-        double minimumDwellSeconds {2.0};
+        double minimumDwellSeconds{2.0};
         /* How many times a frame is drawn again after a draw that found no
          * drawable, at the next ticks: 30 is a quarter of a second at the
          * 120 step and half a second at the 60 step. */
-        unsigned maximumDrawRetries {30};
+        unsigned maximumDrawRetries{30};
         /* How long the draws of one frame may have waited for a drawable, in
          * all, before no draw asks again: a layer waits a second for a
          * drawable that the display holds, so a draw that waited it out ends
@@ -168,21 +166,21 @@ public:
          * half a minute. Only the wait for the drawable counts, and a draw
          * asks only while less than this has been waited, so the last wait
          * may end past it by a layer's own second at most. */
-        double maximumDrawableWaitSeconds {0.9};
+        double maximumDrawableWaitSeconds{0.9};
     };
 
     /* What a tick is to do. */
     struct Decision {
         /* Present the newest frame. */
-        bool present {};
+        bool present{};
         /* Pause the link: nothing has waited for idleSeconds. */
-        bool sleep {};
+        bool sleep{};
         /* The range to ask for from now on, when it changed. */
         std::optional<LinkFrameRate> range;
     };
 
     explicit PresentPacer(Parameters parameters);
-    PresentPacer() : PresentPacer(Parameters {}) {}
+    PresentPacer() : PresentPacer(Parameters{}) {}
 
     /* The link wakes from sleep (or starts) at `now`, with `guestFrames`
      * frames offered so far: forgets the evidence of the last burst, keeps a
@@ -195,10 +193,7 @@ public:
      * offered (never decreasing) and `frameWaiting` whether one has not been
      * presented. */
     [[nodiscard]] Decision tick(
-        double now,
-        std::uint64_t guestFrames,
-        bool frameWaiting,
-        double ceiling) noexcept;
+        double now, std::uint64_t guestFrames, bool frameWaiting, double ceiling) noexcept;
 
     /* A draw has been made (a tick that presented, or the display's own draw
      * when it has no link) for `frame`, the frame it claimed: `unavailable`
@@ -233,8 +228,8 @@ public:
 
 private:
     struct Sample {
-        double time {};
-        std::uint64_t frames {};
+        double time{};
+        std::uint64_t frames{};
     };
     /* The newest samples, oldest first: a tick at 120 Hz over the longest
      * window (2 s) needs 240; the rest is room for a link that ticks
@@ -251,27 +246,27 @@ private:
         double now, double window, double minimumSpan) const noexcept;
 
     Parameters parameters_;
-    unsigned rate_ {60};
+    unsigned rate_{60};
     /* The counter and time of the sample before, and the frames counted so
      * far: what the samples hold in place of the guest's own counter. */
-    std::uint64_t lastGuestFrames_ {};
-    double lastTime_ {};
-    std::uint64_t counted_ {};
-    double lastPresent_ {};
+    std::uint64_t lastGuestFrames_{};
+    double lastTime_{};
+    std::uint64_t counted_{};
+    double lastPresent_{};
     /* A draw owed to the newest frame, and how many have been tried since a
      * frame last arrived. */
-    bool retryOwed_ {};
-    unsigned retries_ {};
-    double drawableWait_ {};
+    bool retryOwed_{};
+    unsigned retries_{};
+    double drawableWait_{};
     /* The frame the retries and the waits count for. */
-    std::uint64_t budgetFrame_ {};
-    bool retryArranged_ {};
-    bool earlyRiseAvailable_ {true};
+    std::uint64_t budgetFrame_{};
+    bool retryArranged_{};
+    bool earlyRiseAvailable_{true};
     /* When the step last changed since the last wake. */
     std::optional<double> changedAt_;
-    std::array<Sample, capacity> samples_ {};
-    std::size_t first_ {};
-    std::size_t count_ {};
+    std::array<Sample, capacity> samples_{};
+    std::size_t first_{};
+    std::size_t count_{};
 };
 
 } // namespace uml::gpu

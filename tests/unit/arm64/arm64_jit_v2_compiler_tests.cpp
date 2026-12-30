@@ -402,8 +402,8 @@ void superblock_fetches_stop_at_the_last_page_needed() {
     using namespace uml::emulator::tests::a64;
     constexpr auto edge = unit_pc + arm64::page_size;
     std::array<std::uint32_t, arm64::maximum_block_instructions> source{};
-    const auto check = [&](std::size_t before_edge, unsigned executable_pages,
-                           std::size_t expected, std::size_t capacity = 16) {
+    const auto check = [&](std::size_t before_edge, unsigned executable_pages, std::size_t expected,
+                           std::size_t capacity = 16) {
         const auto pc = edge - before_edge * sizeof(std::uint32_t);
         decltype(source) result{};
         auto remaining = std::as_bytes(std::span{source}.first(capacity));
@@ -433,8 +433,8 @@ void superblock_fetches_stop_at_the_last_page_needed() {
     require(check(32, 0, 0) == 1);
     require(check(32, 1, 16) == 1);
     require(check(32, 1, 17, 17) == 2);
-    for (const auto end : {branch(1), 0x9400'0001U, 0xd61f'0020U, 0xd63f'0020U, ret,
-             0xd69f'03e0U, 0xd71f'0800U, system_call, 0xd420'0000U, 0xd440'0000U}) {
+    for (const auto end : {branch(1), 0x9400'0001U, 0xd61f'0020U, 0xd63f'0020U, ret, 0xd69f'03e0U,
+             0xd71f'0800U, system_call, 0xd420'0000U, 0xd440'0000U}) {
         source.fill(nop);
         source[4] = end;
         require(check(5, 1, 5) == 1);
@@ -1281,8 +1281,8 @@ void sp_alignment_survives_only_aligned_immediate_writeback() {
         const auto result = runner.run({push, load, pop, 0xf940'03e6U /* ldr x6, [sp] */}, cpu);
         require(result.event == Event::continued && result.retired == 4);
         require(cpu.sp == sp && cpu.registers[3] == initial.registers[29] &&
-            cpu.registers[4] == initial.registers[30] && cpu.registers[5] == initial.registers[29] &&
-            cpu.registers[6] == 0);
+            cpu.registers[4] == initial.registers[30] &&
+            cpu.registers[5] == initial.registers[29] && cpu.registers[6] == 0);
         require(result.sp_checks == 1);
     }
     for (const auto first : {0xf841'07e3U, // ldr x3, [sp], #16
@@ -1297,7 +1297,8 @@ void sp_alignment_survives_only_aligned_immediate_writeback() {
              0x4cc1'73e0U}) {                   // ld1 {v0.16b}, [sp], x1
         auto cpu = initial;
         const auto result = runner.run({first, load}, cpu);
-        require(result.sp_checks == 2 && result.event == Event::memory_fault && result.retired == 1);
+        require(
+            result.sp_checks == 2 && result.event == Event::memory_fault && result.retired == 1);
         require(cpu.sp == (first == pre ? sp - 8 : sp + 8));
         require(cpu.pc == unit_pc + 4 && cpu.registers[5] == initial.registers[5]);
         require(runner.tlb->fault_alignment && runner.tlb->fault_address == cpu.sp);
@@ -1306,7 +1307,8 @@ void sp_alignment_survives_only_aligned_immediate_writeback() {
     auto cpu = initial;
     cpu.registers[0] = 2;
     const auto loop = runner.run({push, load, 0x9100'23ffU, // add sp, sp, #8
-        0xd100'0400U, 0xb5ff'ffa0U}, cpu);                 // sub x0, x0, #1; cbnz x0, .-12
+                                     0xd100'0400U, 0xb5ff'ffa0U},
+        cpu);                 // sub x0, x0, #1; cbnz x0, .-12
     require(loop.sp_checks == 2 && loop.event == Event::memory_fault && loop.retired == 5);
     require(cpu.pc == unit_pc + 4 && cpu.sp == sp - 8 && runner.tlb->fault_alignment);
     /* A fault on the first access still precedes its writeback. */

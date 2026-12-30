@@ -36,44 +36,42 @@ class JitExecutor;
 inline constexpr std::size_t saved_guest_word_bytes_per_set = 192U;
 
 enum class JitCacheTier {
-	legacy,
-	tiny_linkless,
-	compact,
-	production,
+    legacy,
+    tiny_linkless,
+    compact,
+    production,
 };
 
 struct JitCacheGeometry final {
-	std::size_t cache_sets{};
-	std::size_t block_links{};
-	std::size_t indirect_links{};
-	std::size_t arena_bytes{};
-	std::size_t tracked_store_arena_bytes{};
-	/* The saved-word arena's bytes for each cache set: the constant above,
+    std::size_t cache_sets{};
+    std::size_t block_links{};
+    std::size_t indirect_links{};
+    std::size_t arena_bytes{};
+    std::size_t tracked_store_arena_bytes{};
+    /* The saved-word arena's bytes for each cache set: the constant above,
 	 * and more for a geometry that the v2 backend rebalanced. */
-	std::size_t saved_word_bytes_per_set{saved_guest_word_bytes_per_set};
-	/* The private cap after the AOT charge and split among executors. */
-	std::size_t allowance{};
-	JitCacheTier tier{JitCacheTier::legacy};
+    std::size_t saved_word_bytes_per_set{saved_guest_word_bytes_per_set};
+    /* The private cap after the AOT charge and split among executors. */
+    std::size_t allowance{};
+    JitCacheTier tier{JitCacheTier::legacy};
 
-	[[nodiscard]] bool linkless() const noexcept
-	{
-		return tier == JitCacheTier::tiny_linkless;
-	}
+    [[nodiscard]] bool linkless() const noexcept {
+        return tier == JitCacheTier::tiny_linkless;
+    }
 
-	[[nodiscard]] bool operator==(const JitCacheGeometry &) const noexcept =
-		default;
-	[[nodiscard]] bool valid() const noexcept;
-	/* The saved-word arena scales with the cache's sets. A cached block
+    [[nodiscard]] bool operator==(const JitCacheGeometry&) const noexcept = default;
+    [[nodiscard]] bool valid() const noexcept;
+    /* The saved-word arena scales with the cache's sets. A cached block
 	 * keeps its exact guest words for validation after an unrelated code
 	 * change. Discarding the block frees its span for one of the same size. */
-	[[nodiscard]] std::size_t saved_guest_word_bytes() const noexcept;
-	[[nodiscard]] std::size_t total_bytes() const noexcept;
-	/* The executable memory one executor of this geometry keeps: its code,
+    [[nodiscard]] std::size_t saved_guest_word_bytes() const noexcept;
+    [[nodiscard]] std::size_t total_bytes() const noexcept;
+    /* The executable memory one executor of this geometry keeps: its code,
 	 * tracked-store and single-instruction arenas, each in whole 16 KiB
 	 * granules. A region that must hold every executor's arenas is this
 	 * times the executor count; total_bytes() already charges the same
 	 * mappings to the budget. */
-	[[nodiscard]] std::size_t executable_bytes() const noexcept;
+    [[nodiscard]] std::size_t executable_bytes() const noexcept;
 };
 
 inline constexpr unsigned maximum_jit_cache_executors = 64;
@@ -95,14 +93,12 @@ inline constexpr std::size_t compile_arena_bytes = 64U * 1024U;
 /* An executor's complete retained geometry, not merely the block lookup
  * array, is capped at 256 MiB.
  */
-inline constexpr std::size_t default_jit_cache_budget_per_executor =
-	256U * 1024U * 1024U;
+inline constexpr std::size_t default_jit_cache_budget_per_executor = 256U * 1024U * 1024U;
 
 /* The host-only override may lower an executor's cache for diagnosis. It
  * cannot grow one executor beyond the production 256 MiB ceiling.
  */
-inline constexpr std::size_t maximum_jit_cache_budget_per_executor =
-	256U * 1024U * 1024U;
+inline constexpr std::size_t maximum_jit_cache_budget_per_executor = 256U * 1024U * 1024U;
 
 /* Publishes one indivisible whole-process budget and executor-count pair.
  * Called during startup, before any executor exists. The first valid pair wins,
@@ -111,18 +107,14 @@ inline constexpr std::size_t maximum_jit_cache_budget_per_executor =
  * values fail without publishing anything. Constructing an executor before
  * explicit publication claims the documented fallback pair.
  */
-[[nodiscard]] bool set_jit_cache_budget(std::size_t total_bytes,
-	unsigned executors,
-	std::size_t per_executor_bytes =
-		default_jit_cache_budget_per_executor) noexcept;
+[[nodiscard]] bool set_jit_cache_budget(std::size_t total_bytes, unsigned executors,
+    std::size_t per_executor_bytes = default_jit_cache_budget_per_executor) noexcept;
 
 /* Whether a whole-process pair can still be published: none has been, or the
  * published one is this one. The test set_jit_cache_budget applies, without
  * publishing. */
-[[nodiscard]] bool jit_cache_budget_publishable(std::size_t total_bytes,
-	unsigned executors,
-	std::size_t per_executor_bytes =
-		default_jit_cache_budget_per_executor) noexcept;
+[[nodiscard]] bool jit_cache_budget_publishable(std::size_t total_bytes, unsigned executors,
+    std::size_t per_executor_bytes = default_jit_cache_budget_per_executor) noexcept;
 
 /* What a JIT run with ahead-of-time code (cpu/arm64/aot) takes out of the
  * budget before the executors' caches are derived from the rest: every
@@ -134,69 +126,59 @@ inline constexpr std::size_t maximum_jit_cache_budget_per_executor =
  * what the charge leaves would not give every executor a usable cache. The
  * geometry is then the JIT's alone, and the launch does not select the
  * component. */
-[[nodiscard]] std::size_t jit_cache_aot_charge(std::size_t total_bytes,
-	unsigned executors,
-	std::size_t per_executor_bytes =
-		default_jit_cache_budget_per_executor) noexcept;
+[[nodiscard]] std::size_t jit_cache_aot_charge(std::size_t total_bytes, unsigned executors,
+    std::size_t per_executor_bytes = default_jit_cache_budget_per_executor) noexcept;
 
 /* Whether the pair funds the component's tables (a nonzero charge): the one
  * decision that device preparation (the region it wires), the launch (the
  * choice of the component) and the geometry all take. */
-[[nodiscard]] inline bool jit_cache_funds_aot(std::size_t total_bytes,
-	unsigned executors,
-	std::size_t per_executor_bytes =
-		default_jit_cache_budget_per_executor) noexcept
-{
-	return jit_cache_aot_charge(total_bytes, executors,
-		per_executor_bytes) != 0;
+[[nodiscard]] inline bool jit_cache_funds_aot(std::size_t total_bytes, unsigned executors,
+    std::size_t per_executor_bytes = default_jit_cache_budget_per_executor) noexcept {
+    return jit_cache_aot_charge(total_bytes, executors, per_executor_bytes) != 0;
 }
 
 /* Pure geometry derivation used by the published process configuration and by
  * budget-accounting tests. total_bytes is the whole-process JIT budget; the
  * charge above comes out of it first.
  */
-[[nodiscard]] JitCacheGeometry derive_jit_cache_geometry(
-	std::size_t total_bytes, unsigned executors,
-	std::size_t per_executor_bytes =
-		default_jit_cache_budget_per_executor) noexcept;
+[[nodiscard]] JitCacheGeometry derive_jit_cache_geometry(std::size_t total_bytes,
+    unsigned executors,
+    std::size_t per_executor_bytes = default_jit_cache_budget_per_executor) noexcept;
 
 /* Smallest accounted per-executor payload that can construct usable cache and
  * arena resources. A whole-process budget must provide at least this much to
  * every executor.
  */
-[[nodiscard]] std::size_t
-minimum_jit_cache_budget_per_executor() noexcept;
+[[nodiscard]] std::size_t minimum_jit_cache_budget_per_executor() noexcept;
 
 /* Exact minimum whole-process budget: every executor's minimum. */
-[[nodiscard]] std::size_t
-minimum_jit_cache_budget(unsigned executors) noexcept;
+[[nodiscard]] std::size_t minimum_jit_cache_budget(unsigned executors) noexcept;
 
 /* The v2 backend's tables of units and of links between them, which it keeps
  * in proportion to its code arena; its table of indirect targets is a fixed
  * size. */
 struct JitV2Tables final {
-	std::size_t units{};
-	std::size_t edges{};
+    std::size_t units{};
+    std::size_t edges{};
 };
 [[nodiscard]] JitV2Tables jit_v2_tables(std::size_t arena_bytes) noexcept;
 
 /* What an executor of the v2 backend retains with `geometry`: its total
  * bytes, the v2 tables (the site table at its capacity) and its runtime
  * context. */
-[[nodiscard]] std::size_t jit_v2_total_bytes(
-	const JitCacheGeometry &geometry) noexcept;
+[[nodiscard]] std::size_t jit_v2_total_bytes(const JitCacheGeometry& geometry) noexcept;
 
 /* The previous v2 geometry, which caps the charge of the tiered geometry
  * where it funded v2. An invalid result means that budget previously ran
  * the legacy geometry. */
 [[nodiscard]] JitCacheGeometry rebalance_jit_cache_geometry_for_v2(
-	const JitCacheGeometry &legacy) noexcept;
+    const JitCacheGeometry& legacy) noexcept;
 
 /* Funds v2 at every admitted legacy allowance. The preceding active
  * geometry caps the total charge and the legacy geometry caps executable
  * memory, including when A32 starts after A64 has filled the cache. */
 [[nodiscard]] JitCacheGeometry tiered_jit_cache_geometry_for_v2(
-	const JitCacheGeometry &legacy) noexcept;
+    const JitCacheGeometry& legacy) noexcept;
 
 /* The per-executor geometry derived from the published budget. */
 [[nodiscard]] JitCacheGeometry jit_cache_geometry() noexcept;
@@ -211,30 +193,31 @@ struct JitV2Tables final {
  */
 class JitCacheExecutorLease final {
 public:
-	JitCacheExecutorLease() noexcept;
-	~JitCacheExecutorLease();
-	JitCacheExecutorLease(JitCacheExecutorLease &&other) noexcept;
+    JitCacheExecutorLease() noexcept;
+    ~JitCacheExecutorLease();
+    JitCacheExecutorLease(JitCacheExecutorLease&& other) noexcept;
 
-	JitCacheExecutorLease(const JitCacheExecutorLease &) = delete;
-	JitCacheExecutorLease &operator=(const JitCacheExecutorLease &) = delete;
-	JitCacheExecutorLease &operator=(JitCacheExecutorLease &&) = delete;
+    JitCacheExecutorLease(const JitCacheExecutorLease&) = delete;
+    JitCacheExecutorLease& operator=(const JitCacheExecutorLease&) = delete;
+    JitCacheExecutorLease& operator=(JitCacheExecutorLease&&) = delete;
 
-	[[nodiscard]] bool admitted() const noexcept { return admitted_; }
-	[[nodiscard]] const JitCacheGeometry &geometry() const noexcept
-	{
-		return geometry_;
-	}
+    [[nodiscard]] bool admitted() const noexcept {
+        return admitted_;
+    }
+    [[nodiscard]] const JitCacheGeometry& geometry() const noexcept {
+        return geometry_;
+    }
 
 private:
-	friend class JitExecutor;
-	enum class Admission {
-		standalone,
-		managed_pool,
-	};
-	explicit JitCacheExecutorLease(Admission admission) noexcept;
+    friend class JitExecutor;
+    enum class Admission {
+        standalone,
+        managed_pool,
+    };
+    explicit JitCacheExecutorLease(Admission admission) noexcept;
 
-	JitCacheGeometry geometry_{};
-	bool admitted_{};
+    JitCacheGeometry geometry_{};
+    bool admitted_{};
 };
 
 /* Emulator runs take a process-wide session before entering a JIT-capable
@@ -243,27 +226,29 @@ private:
  */
 class JitCacheRunSession final {
 public:
-	JitCacheRunSession() noexcept;
-	~JitCacheRunSession();
+    JitCacheRunSession() noexcept;
+    ~JitCacheRunSession();
 
-	JitCacheRunSession(const JitCacheRunSession &) = delete;
-	JitCacheRunSession &operator=(const JitCacheRunSession &) = delete;
+    JitCacheRunSession(const JitCacheRunSession&) = delete;
+    JitCacheRunSession& operator=(const JitCacheRunSession&) = delete;
 
-	[[nodiscard]] bool admitted() const noexcept { return admitted_; }
+    [[nodiscard]] bool admitted() const noexcept {
+        return admitted_;
+    }
 
 private:
-	bool admitted_{};
+    bool admitted_{};
 };
 
 [[nodiscard]] bool acquire_jit_cache_run_session() noexcept;
 void release_jit_cache_run_session() noexcept;
 
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-using JitCacheRunSessionReservedHook = void (*)(void *) noexcept;
+using JitCacheRunSessionReservedHook = void (*)(void*) noexcept;
 /* Pauses diagnostic activation after the registry reserves the managed run but
  * before the executor pool publishes its session token. */
 [[nodiscard]] bool acquire_jit_cache_run_session_after_reservation_for_test(
-	JitCacheRunSessionReservedHook hook, void *context) noexcept;
+    JitCacheRunSessionReservedHook hook, void* context) noexcept;
 #endif
 
 } // namespace uml::cpu::arm64

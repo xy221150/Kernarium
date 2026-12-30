@@ -43,9 +43,7 @@ namespace {
 
 /* The CPU fallback texture holds exactly the framebuffer, top row first. */
 [[nodiscard]] std::optional<ScanoutSampling> framebufferSampling(
-    std::uint32_t width,
-    std::uint32_t height) noexcept
-{
+    std::uint32_t width, std::uint32_t height) noexcept {
     return scanoutSampling({
         .texture = {.width = width, .height = height},
         .source = {.width = width, .height = height},
@@ -57,22 +55,16 @@ namespace {
 /* Where draw() puts a frame of this sampling in a drawable of this size: the
  * turned display fitted into it, the way draw() fits it. */
 [[nodiscard]] std::optional<PresentedGeometry> presentedGeometryFor(
-    const ScanoutSampling& sampling,
-    DisplayRotation rotation,
-    DisplaySize drawable) noexcept
-{
+    const ScanoutSampling& sampling, DisplayRotation rotation, DisplaySize drawable) noexcept {
     if (drawable.width == 0 || drawable.height == 0)
         return std::nullopt;
     const auto presented = presentedDisplaySize(sampling.content, rotation);
-    const auto fitted = aspectFitRectangle(
-        static_cast<double>(drawable.width),
-        static_cast<double>(drawable.height),
-        static_cast<double>(presented.width),
+    const auto fitted = aspectFitRectangle(static_cast<double>(drawable.width),
+        static_cast<double>(drawable.height), static_cast<double>(presented.width),
         static_cast<double>(presented.height));
     if (fitted.width <= 0.0 || fitted.height <= 0.0)
         return std::nullopt;
-    return PresentedGeometry {
-        .content = presented, .rotation = rotation, .viewport = fitted};
+    return PresentedGeometry{.content = presented, .rotation = rotation, .viewport = fitted};
 }
 
 /* The most a capture's drawable may be on a side, which is far past any
@@ -81,15 +73,14 @@ constexpr std::uint32_t maximumCaptureDimension = 16384;
 constexpr std::int64_t captureDeadlineSeconds = 10;
 /* How long a capture holds the request gate's entry for the system to
  * schedule what it committed. */
-constexpr std::chrono::milliseconds captureScheduleLimit {1000};
+constexpr std::chrono::milliseconds captureScheduleLimit{1000};
 /* How long a stop waits for the capture's work in all: the readback of a
  * scanout capture, the capture's queue, and a picture on the GPU. */
-constexpr std::chrono::milliseconds captureShutdownWait {2000};
+constexpr std::chrono::milliseconds captureShutdownWait{2000};
 /* What an idle capture queue is given to answer beyond that bound. */
-constexpr std::chrono::milliseconds captureShutdownGrace {50};
+constexpr std::chrono::milliseconds captureShutdownGrace{50};
 
-[[nodiscard]] double frameStatisticsInterval() noexcept
-{
+[[nodiscard]] double frameStatisticsInterval() noexcept {
     static const double interval = [] {
         const char* value = std::getenv("UML_GPU_FRAME_STATS");
         if (value == nullptr)
@@ -105,13 +96,10 @@ constexpr std::chrono::milliseconds captureShutdownGrace {50};
 
 } // namespace
 
-struct MetalPresentationState final :
-    public std::enable_shared_from_this<MetalPresentationState> {
+struct MetalPresentationState final : public std::enable_shared_from_this<MetalPresentationState> {
     MetalPresentationState(std::uint32_t width, std::uint32_t height)
-        : framebuffer(width, height, FramebufferStorage::lazy, true)
-        , contentWidth(width)
-        , contentHeight(height)
-    {
+        : framebuffer(width, height, FramebufferStorage::lazy, true), contentWidth(width),
+          contentHeight(height) {
         device = MTLCreateSystemDefaultDevice();
         if (device == nil)
             throw std::runtime_error("Metal has no default GPU device");
@@ -125,16 +113,16 @@ struct MetalPresentationState final :
         captureCommandQueue = [device newCommandQueue];
         if (captureCommandQueue == nil)
             throw std::runtime_error("Metal command queue creation failed");
-        captureWork = dispatch_queue_create(
-            "uml.gpu.capture",
-            dispatch_queue_attr_make_with_qos_class(
-                DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+        captureWork = dispatch_queue_create("uml.gpu.capture",
+            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
         dispatch_queue_set_specific(captureWork, &captureQueueTag, this, nullptr);
 
         pipelines = makeScanoutPipelines(device, MTLPixelFormatBGRA8Unorm);
     }
 
-    ~MetalPresentationState() { CGColorSpaceRelease(layerBaseSpace); }
+    ~MetalPresentationState() {
+        CGColorSpaceRelease(layerBaseSpace);
+    }
 
     MetalPresentationState(const MetalPresentationState&) = delete;
     MetalPresentationState& operator=(const MetalPresentationState&) = delete;
@@ -142,26 +130,20 @@ struct MetalPresentationState final :
     /* The texture of the framebuffer's pixels in the depth they have: the
      * words of a 10-bit frame (the private A2 layout) are RGB10A2Unorm, a
      * texture the pass samples as it does the 8-bit one. */
-    [[nodiscard]] id<MTLTexture> makeFallbackTexture(
-        std::uint32_t width,
-        std::uint32_t height,
-        FrameDepth depth = FrameDepth::eight) const noexcept
-    {
-        MTLTextureDescriptor* descriptor =
-            [MTLTextureDescriptor
-                texture2DDescriptorWithPixelFormat:
-                    depth == FrameDepth::ten ? MTLPixelFormatRGB10A2Unorm :
-                                               MTLPixelFormatBGRA8Unorm
-                width:width
-                height:height
-                mipmapped:NO];
+    [[nodiscard]] id<MTLTexture> makeFallbackTexture(std::uint32_t width, std::uint32_t height,
+        FrameDepth depth = FrameDepth::eight) const noexcept {
+        MTLTextureDescriptor* descriptor = [MTLTextureDescriptor
+            texture2DDescriptorWithPixelFormat:depth == FrameDepth::ten ? MTLPixelFormatRGB10A2Unorm
+                                                                        : MTLPixelFormatBGRA8Unorm
+                                         width:width
+                                        height:height
+                                     mipmapped:NO];
         descriptor.storageMode = MTLStorageModeShared;
         descriptor.usage = MTLTextureUsageShaderRead;
         return [device newTextureWithDescriptor:descriptor];
     }
 
-    void requestRedraw() noexcept
-    {
+    void requestRedraw() noexcept {
         std::function<void()> callback;
         try {
             std::lock_guard lock(callbackMutex);
@@ -182,8 +164,7 @@ struct MetalPresentationState final :
      * on: the display holds one image, so a guest that changes a scanout's
      * description is taken to repaint the whole frame with it (a partial
      * update would leave the rest of the image in the old encoding). */
-    void publishCpuFrame(const FrameDescription* description = nullptr) noexcept
-    {
+    void publishCpuFrame(const FrameDescription* description = nullptr) noexcept {
         {
             std::lock_guard lock(presentationMutex);
             publishCpuFrameLocked(description);
@@ -198,10 +179,8 @@ struct MetalPresentationState final :
      * pixels under the old description or the old pixels under the new one.
      * (The framebuffer's own lock is taken inside, as every reader does after
      * this one.) */
-    [[nodiscard]] bool updateCpuFrame(
-        const FrameDescription& description,
-        const std::function<bool(ScanoutFramebuffer&)>& write)
-    {
+    [[nodiscard]] bool updateCpuFrame(const FrameDescription& description,
+        const std::function<bool(ScanoutFramebuffer&)>& write) {
         bool tenBit = false;
         {
             /* An exception of `write` (a malformed guest update) leaves the
@@ -236,8 +215,7 @@ struct MetalPresentationState final :
     }
 
     /* With presentationMutex held. */
-    void publishCpuFrameLocked(const FrameDescription* description) noexcept
-    {
+    void publishCpuFrameLocked(const FrameDescription* description) noexcept {
         if (description != nullptr)
             latestCpuColour = frameColour(*description);
         if (fallbackTexture != nil) {
@@ -261,8 +239,7 @@ struct MetalPresentationState final :
      * another size, or the mirror stops. A frame still on the GPU keeps what
      * it reads (Metal retains it), and the slot's next frame makes a new
      * texture. */
-    void releaseTapCpuTexturesLocked() noexcept
-    {
+    void releaseTapCpuTexturesLocked() noexcept {
         for (auto& texture : tapCpuTexture)
             texture = nil;
     }
@@ -272,13 +249,11 @@ struct MetalPresentationState final :
      * it runs when there is no window to draw into. Nothing here runs while
      * no sink is set, beyond the thread's wait. */
 
-    void startTap()
-    {
+    void startTap() {
         tapThread = std::thread([this] { tapLoop(); });
     }
 
-    void stopTap() noexcept
-    {
+    void stopTap() noexcept {
         if (!tapThread.joinable())
             return;
         FrameTapRegistry::instance().wake();
@@ -292,10 +267,9 @@ struct MetalPresentationState final :
          * may go while one is in flight. A GPU that does not finish in five
          * seconds keeps them: leaking a cache is better than a handler that
          * releases into a freed one. */
-        const auto deadline =
-            std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (tapInFlight.load(std::memory_order_acquire) > 0 &&
-               std::chrono::steady_clock::now() < deadline) {
+            std::chrono::steady_clock::now() < deadline) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         if (tapInFlight.load(std::memory_order_acquire) > 0)
@@ -310,8 +284,7 @@ struct MetalPresentationState final :
         }
     }
 
-    void markTapDirty() noexcept
-    {
+    void markTapDirty() noexcept {
         auto& registry = FrameTapRegistry::instance();
         if (!registry.armed())
             return;
@@ -319,12 +292,11 @@ struct MetalPresentationState final :
         registry.wake();
     }
 
-    void tapLoop() noexcept
-    {
+    void tapLoop() noexcept {
         (void)::pthread_setname_np("uml-frame-tap");
         using clock = std::chrono::steady_clock;
         auto& registry = FrameTapRegistry::instance();
-        auto lastFrame = clock::time_point {};
+        auto lastFrame = clock::time_point{};
         while (running.load(std::memory_order_acquire)) {
             /* The mirror is off: its textures of the CPU image go, whichever
              * wait the loop was in when the sink was taken away. */
@@ -332,25 +304,21 @@ struct MetalPresentationState final :
                 std::lock_guard lock(presentationMutex);
                 releaseTapCpuTexturesLocked();
             }
-            registry.waitArmed([this] {
-                return !running.load(std::memory_order_relaxed);
-            });
+            registry.waitArmed([this] { return !running.load(std::memory_order_relaxed); });
             if (!running.load(std::memory_order_acquire))
                 break;
             /* A new guest frame, or a second without one: a static display
              * is sent again so that its consumer sees a live stream. */
             registry.wait(std::chrono::milliseconds(1000), [this, &registry] {
                 return tapDirty.load(std::memory_order_relaxed) ||
-                    !running.load(std::memory_order_relaxed) ||
-                    !registry.armed();
+                    !running.load(std::memory_order_relaxed) || !registry.armed();
             });
             if (!running.load(std::memory_order_acquire))
                 break;
             const auto armed = registry.snapshot();
             if (!armed)
                 continue;
-            const auto interval = std::chrono::milliseconds(
-                1000 / armed->options.framesPerSecond);
+            const auto interval = std::chrono::milliseconds(1000 / armed->options.framesPerSecond);
             const auto elapsed = clock::now() - lastFrame;
             if (elapsed < interval)
                 std::this_thread::sleep_for(interval - elapsed);
@@ -360,18 +328,14 @@ struct MetalPresentationState final :
         }
     }
 
-    [[nodiscard]] bool prepareTapSurfaces(
-        std::uint32_t width, std::uint32_t height) noexcept
-    {
+    [[nodiscard]] bool prepareTapSurfaces(std::uint32_t width, std::uint32_t height) noexcept {
         if (tapTextureCache == nullptr &&
-            CVMetalTextureCacheCreate(
-                kCFAllocatorDefault, nil, device, nil, &tapTextureCache) !=
+            CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &tapTextureCache) !=
                 kCVReturnSuccess) {
             tapTextureCache = nullptr;
             return false;
         }
-        if (tapPool != nullptr && tapPoolWidth == width &&
-            tapPoolHeight == height) {
+        if (tapPool != nullptr && tapPoolWidth == width && tapPoolHeight == height) {
             return true;
         }
         if (tapPool != nullptr) {
@@ -379,21 +343,17 @@ struct MetalPresentationState final :
             tapPool = nullptr;
         }
         NSDictionary* poolAttributes = @{
-            (__bridge NSString*)kCVPixelBufferPoolMinimumBufferCountKey: @3,
+            (__bridge NSString*)kCVPixelBufferPoolMinimumBufferCountKey : @3,
         };
         NSDictionary* bufferAttributes = @{
-            (__bridge NSString*)kCVPixelBufferPixelFormatTypeKey:
-                @(kCVPixelFormatType_32BGRA),
-            (__bridge NSString*)kCVPixelBufferWidthKey: @(width),
-            (__bridge NSString*)kCVPixelBufferHeightKey: @(height),
-            (__bridge NSString*)kCVPixelBufferIOSurfacePropertiesKey: @{},
-            (__bridge NSString*)kCVPixelBufferMetalCompatibilityKey: @YES,
+            (__bridge NSString*)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA),
+            (__bridge NSString*)kCVPixelBufferWidthKey : @(width),
+            (__bridge NSString*)kCVPixelBufferHeightKey : @(height),
+            (__bridge NSString*)kCVPixelBufferIOSurfacePropertiesKey : @{},
+            (__bridge NSString*)kCVPixelBufferMetalCompatibilityKey : @YES,
         };
-        if (CVPixelBufferPoolCreate(
-                kCFAllocatorDefault,
-                (__bridge CFDictionaryRef)poolAttributes,
-                (__bridge CFDictionaryRef)bufferAttributes,
-                &tapPool) != kCVReturnSuccess) {
+        if (CVPixelBufferPoolCreate(kCFAllocatorDefault, (__bridge CFDictionaryRef)poolAttributes,
+                (__bridge CFDictionaryRef)bufferAttributes, &tapPool) != kCVReturnSuccess) {
             tapPool = nullptr;
             return false;
         }
@@ -408,21 +368,15 @@ struct MetalPresentationState final :
      * convert the frame for its own screen. The pool hands a buffer out again
      * with no attachments, so a frame of any other colour needs no write.
      * Runs on the mirror's thread. */
-    void tagTapBuffer(CVPixelBufferRef buffer, FrameColour colour) noexcept
-    {
+    void tagTapBuffer(CVPixelBufferRef buffer, FrameColour colour) noexcept {
         if (colour != FrameColour::displayP3 || displayP3Space() == nullptr)
             return;
-        CVBufferSetAttachment(
-            buffer, kCVImageBufferCGColorSpaceKey, displayP3Space(),
+        CVBufferSetAttachment(buffer, kCVImageBufferCGColorSpaceKey, displayP3Space(),
             kCVAttachmentMode_ShouldPropagate);
-        CVBufferSetAttachment(
-            buffer, kCVImageBufferColorPrimariesKey,
-            kCVImageBufferColorPrimaries_P3_D65,
-            kCVAttachmentMode_ShouldPropagate);
-        CVBufferSetAttachment(
-            buffer, kCVImageBufferTransferFunctionKey,
-            kCVImageBufferTransferFunction_sRGB,
-            kCVAttachmentMode_ShouldPropagate);
+        CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey,
+            kCVImageBufferColorPrimaries_P3_D65, kCVAttachmentMode_ShouldPropagate);
+        CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey,
+            kCVImageBufferTransferFunction_sRGB, kCVAttachmentMode_ShouldPropagate);
         colourTapWrites.fetch_add(1, std::memory_order_relaxed);
     }
 
@@ -433,12 +387,8 @@ struct MetalPresentationState final :
      * flight, so one is free. Freed when the frame is given up, or by the
      * completion that took it over (handOver). */
     struct TapSlot final {
-        explicit TapSlot(MetalPresentationState& owner) noexcept
-            : state(owner)
-        {
-        }
-        ~TapSlot()
-        {
+        explicit TapSlot(MetalPresentationState& owner) noexcept : state(owner) {}
+        ~TapSlot() {
             if (index >= 0) {
                 state.tapCpuBusy[static_cast<std::size_t>(index)].store(
                     false, std::memory_order_release);
@@ -447,14 +397,10 @@ struct MetalPresentationState final :
         TapSlot(const TapSlot&) = delete;
         TapSlot& operator=(const TapSlot&) = delete;
 
-        [[nodiscard]] bool reserve() noexcept
-        {
-            for (std::size_t candidate = 0; candidate < state.tapCpuBusy.size();
-                 ++candidate) {
-                if (!state.tapCpuBusy[candidate].load(
-                        std::memory_order_acquire)) {
-                    state.tapCpuBusy[candidate].store(
-                        true, std::memory_order_relaxed);
+        [[nodiscard]] bool reserve() noexcept {
+            for (std::size_t candidate = 0; candidate < state.tapCpuBusy.size(); ++candidate) {
+                if (!state.tapCpuBusy[candidate].load(std::memory_order_acquire)) {
+                    state.tapCpuBusy[candidate].store(true, std::memory_order_relaxed);
                     index = static_cast<int>(candidate);
                     return true;
                 }
@@ -463,19 +409,17 @@ struct MetalPresentationState final :
         }
 
         /* The slot is the GPU's now; the completion frees it. */
-        [[nodiscard]] int handOver() noexcept
-        {
+        [[nodiscard]] int handOver() noexcept {
             const int taken = index;
             index = -1;
             return taken;
         }
 
         MetalPresentationState& state;
-        int index {-1};
+        int index{-1};
     };
 
-    void renderTapFrame(const FrameTapRegistry::Armed& armed) noexcept
-    {
+    void renderTapFrame(const FrameTapRegistry::Armed& armed) noexcept {
         /* The GPU finishes a copy long before the next is due; a backlog
          * means it is busy, and the mirror yields. */
         if (tapInFlight.load(std::memory_order_acquire) >= 2)
@@ -484,22 +428,20 @@ struct MetalPresentationState final :
             try {
                 std::optional<ScanoutSampling> sampling;
                 id<MTLTexture> source;
-                DisplaySize content {};
+                DisplaySize content{};
                 DisplayRotation rotation = DisplayRotation::upright;
                 FrameColour colour = FrameColour::srgb;
                 /* The slot of the framebuffer's pixels for this frame, kept
                  * until the GPU is done with them. */
-                TapSlot slot {*this};
+                TapSlot slot{*this};
                 {
                     std::lock_guard lock(presentationMutex);
                     rotation = displayRotation;
                     if (latestIsCpu) {
-                        sampling = framebufferSampling(
-                            contentWidth, contentHeight);
+                        sampling = framebufferSampling(contentWidth, contentHeight);
                         if (!slot.reserve())
                             return;
-                        source = uploadFramebufferLocked(
-                            tapCpuTexture[slot.index]);
+                        source = uploadFramebufferLocked(tapCpuTexture[slot.index]);
                         colour = latestCpuColour;
                     } else {
                         sampling = latestSampling;
@@ -509,70 +451,51 @@ struct MetalPresentationState final :
                     /* The display as the window shows it, turned the way
                      * the user turned it. */
                     content = presentedDisplaySize(
-                        sampling ?
-                            sampling->content :
-                            DisplaySize {contentWidth, contentHeight},
+                        sampling ? sampling->content : DisplaySize{contentWidth, contentHeight},
                         rotation);
                 }
                 if (content.width == 0 || content.height == 0)
                     return;
                 /* Even dimensions: a video consumer rejects odd ones. */
                 const std::uint32_t width = std::max<std::uint32_t>(
-                    2U,
-                    std::min(armed.options.maximumWidth, content.width) &
+                    2U, std::min(armed.options.maximumWidth, content.width) & ~1U);
+                const std::uint32_t height = std::max<std::uint32_t>(2U,
+                    static_cast<std::uint32_t>(
+                        std::llround(static_cast<double>(width) * content.height / content.width)) &
                         ~1U);
-                const std::uint32_t height = std::max<std::uint32_t>(
-                    2U,
-                    static_cast<std::uint32_t>(std::llround(
-                        static_cast<double>(width) * content.height /
-                        content.width)) & ~1U);
                 if (!prepareTapSurfaces(width, height))
                     return;
                 CVPixelBufferRef pixelBuffer = nullptr;
                 if (CVPixelBufferPoolCreatePixelBuffer(
-                        kCFAllocatorDefault, tapPool, &pixelBuffer) !=
-                        kCVReturnSuccess) {
+                        kCFAllocatorDefault, tapPool, &pixelBuffer) != kCVReturnSuccess) {
                     return;
                 }
                 tagTapBuffer(pixelBuffer, colour);
                 CVMetalTextureRef cvTexture = nullptr;
-                if (CVMetalTextureCacheCreateTextureFromImage(
-                        kCFAllocatorDefault,
-                        tapTextureCache,
-                        pixelBuffer,
-                        nil,
-                        MTLPixelFormatBGRA8Unorm,
-                        width,
-                        height,
-                        0,
+                if (CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, tapTextureCache,
+                        pixelBuffer, nil, MTLPixelFormatBGRA8Unorm, width, height, 0,
                         &cvTexture) != kCVReturnSuccess) {
                     CVPixelBufferRelease(pixelBuffer);
                     return;
                 }
                 id<MTLTexture> target = CVMetalTextureGetTexture(cvTexture);
                 id<MTLCommandBuffer> buffer = [commandQueue commandBuffer];
-                MTLRenderPassDescriptor* pass =
-                    [MTLRenderPassDescriptor renderPassDescriptor];
+                MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
                 pass.colorAttachments[0].texture = target;
                 pass.colorAttachments[0].loadAction = MTLLoadActionClear;
                 pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-                pass.colorAttachments[0].clearColor =
-                    MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
-                id<MTLRenderCommandEncoder> encoder = buffer == nil ? nil :
-                    [buffer renderCommandEncoderWithDescriptor:pass];
+                pass.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
+                id<MTLRenderCommandEncoder> encoder =
+                    buffer == nil ? nil : [buffer renderCommandEncoderWithDescriptor:pass];
                 if (encoder == nil) {
                     CVPixelBufferRelease(pixelBuffer);
                     CFRelease(cvTexture);
                     return;
                 }
                 if (source != nil && sampling && scanoutPassBinds(source)) {
-                    encodeScanoutPass(
-                        encoder,
-                        pipelines.forTexture(source),
-                        source,
-                        *sampling,
+                    encodeScanoutPass(encoder, pipelines.forTexture(source), source, *sampling,
                         rotation,
-                        MTLViewport {
+                        MTLViewport{
                             .originX = 0.0,
                             .originY = 0.0,
                             .width = static_cast<double>(width),
@@ -587,18 +510,16 @@ struct MetalPresentationState final :
                 auto state = shared_from_this();
                 const int heldSlot = slot.handOver();
                 [buffer addCompletedHandler:^(id<MTLCommandBuffer> finished) {
-                    if (finished.status == MTLCommandBufferStatusCompleted) {
-                        (void)FrameTapRegistry::instance().deliver(
-                            generation, pixelBuffer);
-                    }
-                    CVPixelBufferRelease(pixelBuffer);
-                    CFRelease(cvTexture);
-                    if (heldSlot >= 0) {
-                        state->tapCpuBusy[static_cast<std::size_t>(heldSlot)]
-                            .store(false, std::memory_order_release);
-                    }
-                    state->tapInFlight.fetch_sub(
-                        1, std::memory_order_acq_rel);
+                  if (finished.status == MTLCommandBufferStatusCompleted) {
+                      (void)FrameTapRegistry::instance().deliver(generation, pixelBuffer);
+                  }
+                  CVPixelBufferRelease(pixelBuffer);
+                  CFRelease(cvTexture);
+                  if (heldSlot >= 0) {
+                      state->tapCpuBusy[static_cast<std::size_t>(heldSlot)].store(
+                          false, std::memory_order_release);
+                  }
+                  state->tapInFlight.fetch_sub(1, std::memory_order_acq_rel);
                 }];
                 [buffer commit];
                 if (++tapFrames % 64 == 0)
@@ -618,23 +539,17 @@ struct MetalPresentationState final :
     using ReadbackBox = std::unique_ptr<std::shared_ptr<MetalReadback>>;
 
     [[nodiscard]] std::optional<PresentedGeometry> presentedGeometry(
-        DisplaySize drawable) const noexcept
-    {
+        DisplaySize drawable) const noexcept {
         std::lock_guard lock(presentationMutex);
-        const auto sampling = latestIsCpu ?
-            framebufferSampling(contentWidth, contentHeight) :
-            std::optional<ScanoutSampling> {latestSampling};
+        const auto sampling = latestIsCpu ? framebufferSampling(contentWidth, contentHeight)
+                                          : std::optional<ScanoutSampling>{latestSampling};
         if (!sampling)
             return std::nullopt;
         return presentedGeometryFor(*sampling, displayRotation, drawable);
     }
 
-    void captureFrame(
-        CaptureGeometry geometry,
-        DisplaySize drawable,
-        CaptureAdmission admit,
-        FrameCaptureCompletion done) noexcept
-    {
+    void captureFrame(CaptureGeometry geometry, DisplaySize drawable, CaptureAdmission admit,
+        FrameCaptureCompletion done) noexcept {
         std::uint32_t serial = 0;
         CaptureStatus refused = CaptureStatus::captured;
         {
@@ -659,11 +574,11 @@ struct MetalPresentationState final :
         try {
             auto state = shared_from_this();
             dispatch_async(captureWork, ^{
-                try {
-                    state->startCapture(serial, geometry, drawable, admit);
-                } catch (...) {
-                    state->finishCapture(serial, CaptureStatus::failed, {});
-                }
+              try {
+                  state->startCapture(serial, geometry, drawable, admit);
+              } catch (...) {
+                  state->finishCapture(serial, CaptureStatus::failed, {});
+              }
             });
         } catch (...) {
             finishCapture(serial, CaptureStatus::failed, {});
@@ -698,23 +613,20 @@ struct MetalPresentationState final :
     /* Whether `serial` is still the capture that waits for a result, on a
      * display that has not been shut down. A capture that finds this false
      * begins nothing more: no allocation, no encoding, no commit. */
-    [[nodiscard]] bool captureCurrent(std::uint32_t serial) noexcept
-    {
+    [[nodiscard]] bool captureCurrent(std::uint32_t serial) noexcept {
         std::lock_guard lock(captureMutex);
         return serial == captureSerial && captureDone != nullptr &&
             running.load(std::memory_order_acquire);
     }
 
-    [[nodiscard]] bool onCaptureQueue() const noexcept
-    {
+    [[nodiscard]] bool onCaptureQueue() const noexcept {
         return dispatch_get_specific(&captureQueueTag) == this;
     }
 
     /* The permission to begin GPU work (CaptureAdmission): true with the
      * token in `permission` when it is given or none is asked for. */
     [[nodiscard]] static bool admitted(
-        const CaptureAdmission& admit, std::shared_ptr<void>& permission) noexcept
-    {
+        const CaptureAdmission& admit, std::shared_ptr<void>& permission) noexcept {
         if (!admit)
             return true;
         try {
@@ -728,9 +640,7 @@ struct MetalPresentationState final :
     /* Completes the capture of `serial` once; a later call, or the call of a
      * capture that has been replaced, does nothing. Runs the completion
      * without a lock, so it may start the next capture. */
-    void finishCapture(
-        std::uint32_t serial, CaptureStatus status, CaptureFrame frame) noexcept
-    {
+    void finishCapture(std::uint32_t serial, CaptureStatus status, CaptureFrame frame) noexcept {
         FrameCaptureCompletion done;
         ReadbackBox readback;
         {
@@ -757,36 +667,24 @@ struct MetalPresentationState final :
      * to return when it goes, which this thread may be inside of. The box was
      * made when the capture began, so that nothing here can fail and leave
      * the readback to be destroyed on this thread. */
-    static void releaseReadback(ReadbackBox readback) noexcept
-    {
+    static void releaseReadback(ReadbackBox readback) noexcept {
         if (!readback)
             return;
-        dispatch_async_f(
-            dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), readback.release(),
-            [](void* context) {
-                delete static_cast<std::shared_ptr<MetalReadback>*>(context);
-            });
+        dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), readback.release(),
+            [](void* context) { delete static_cast<std::shared_ptr<MetalReadback>*>(context); });
     }
 
-    void armCaptureDeadline(std::uint32_t serial) noexcept
-    {
+    void armCaptureDeadline(std::uint32_t serial) noexcept {
         std::weak_ptr<MetalPresentationState> weak = weak_from_this();
-        dispatch_after(
-            dispatch_time(
-                DISPATCH_TIME_NOW, captureDeadlineSeconds * NSEC_PER_SEC),
-            dispatch_get_global_queue(QOS_CLASS_UTILITY, 0),
-            ^{
-                if (auto state = weak.lock())
-                    state->finishCapture(serial, CaptureStatus::failed, {});
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, captureDeadlineSeconds * NSEC_PER_SEC),
+            dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+              if (auto state = weak.lock())
+                  state->finishCapture(serial, CaptureStatus::failed, {});
             });
     }
 
-    void startCapture(
-        std::uint32_t serial,
-        CaptureGeometry geometry,
-        DisplaySize drawable,
-        const CaptureAdmission& admit)
-    {
+    void startCapture(std::uint32_t serial, CaptureGeometry geometry, DisplaySize drawable,
+        const CaptureAdmission& admit) {
         if (!captureCurrent(serial))
             return;
         @autoreleasepool {
@@ -802,8 +700,7 @@ struct MetalPresentationState final :
                 std::lock_guard lock(presentationMutex);
                 rotation = displayRotation;
                 cpu = latestIsCpu;
-                colour = cpu ? latestCpuColour :
-                               frameColour(latestScanout.description);
+                colour = cpu ? latestCpuColour : frameColour(latestScanout.description);
                 if (cpu) {
                     sampling = framebufferSampling(contentWidth, contentHeight);
                     std::lock_guard framebufferLock(framebuffer);
@@ -815,20 +712,17 @@ struct MetalPresentationState final :
                          * there are no pixels to read. */
                         if (geometry == CaptureGeometry::scanout)
                             refused = CaptureStatus::noFrame;
-                    } else if (
-                        pixels.size() < framebuffer.rowBytes() *
-                            static_cast<std::size_t>(framebuffer.height())) {
+                    } else if (pixels.size() <
+                        framebuffer.rowBytes() * static_cast<std::size_t>(framebuffer.height())) {
                         refused = CaptureStatus::noFrame;
                     } else {
                         cpuFrame.pixels.assign(pixels.begin(), pixels.end());
                         cpuFrame.rowBytes = framebuffer.rowBytes();
                         cpuFrame.width = framebuffer.width();
                         cpuFrame.height = framebuffer.height();
-                        cpuFrame.format =
-                            framebuffer.depth() == FrameDepth::ten ?
-                            static_cast<protocol::GpuFormat>(
-                                protocol::gpuFormatUmlR10G10B10A2) :
-                            protocol::GpuFormat::b8g8r8a8Unorm;
+                        cpuFrame.format = framebuffer.depth() == FrameDepth::ten
+                            ? static_cast<protocol::GpuFormat>(protocol::gpuFormatUmlR10G10B10A2)
+                            : protocol::GpuFormat::b8g8r8a8Unorm;
                     }
                 } else {
                     texture = latestTexture;
@@ -867,8 +761,7 @@ struct MetalPresentationState final :
                 captureEncoding = *encoding;
             }
             if (geometry == CaptureGeometry::scanout && cpu) {
-                finishCapture(
-                    serial, CaptureStatus::captured, std::move(cpuFrame));
+                finishCapture(serial, CaptureStatus::captured, std::move(cpuFrame));
                 return;
             }
             /* From here on the capture begins GPU work, which a held GPU
@@ -893,9 +786,7 @@ struct MetalPresentationState final :
      * target that keeps the source's encoding where it does not. The
      * readback is this capture's own and goes with it, so the buffer and the
      * draw target it holds are released when the capture ends. */
-    void readScanout(
-        std::uint32_t serial, MetalScanout scanout, id<MTLTexture> texture)
-    {
+    void readScanout(std::uint32_t serial, MetalScanout scanout, id<MTLTexture> texture) {
         scanout.damageX = scanout.sourceX;
         scanout.damageY = scanout.sourceY;
         scanout.damageWidth = scanout.width;
@@ -909,16 +800,12 @@ struct MetalPresentationState final :
                 auto state = weak.lock();
                 return state && state->scanoutRead(frame);
             },
-            MetalReadback::Options {
-                .name = "Capture",
-                .announce = false,
-                .failed =
-                    [weak](std::uint32_t generation) {
-                        if (auto state = weak.lock()) {
-                            state->finishCapture(
-                                generation, CaptureStatus::failed, {});
-                        }
-                    }});
+            MetalReadback::Options{
+                .name = "Capture", .announce = false, .failed = [weak](std::uint32_t generation) {
+                    if (auto state = weak.lock()) {
+                        state->finishCapture(generation, CaptureStatus::failed, {});
+                    }
+                }});
         auto box = std::make_unique<std::shared_ptr<MetalReadback>>(readback);
         {
             std::lock_guard lock(captureMutex);
@@ -934,11 +821,9 @@ struct MetalPresentationState final :
         /* Not under captureMutex: the readback may publish before it
          * returns. A shutdown that has taken the box in the meantime has shut
          * the readback down, and it refuses the request. */
-        const auto outcome = readback->present(
-            scanout,
-            ReadbackTarget {
-                .placement = {.width = scanout.width, .height = scanout.height},
-                .epoch = serial},
+        const auto outcome = readback->present(scanout,
+            ReadbackTarget{
+                .placement = {.width = scanout.width, .height = scanout.height}, .epoch = serial},
             serial);
         if (!presentAccepted(outcome)) {
             finishCapture(serial, CaptureStatus::failed, {});
@@ -950,8 +835,7 @@ struct MetalPresentationState final :
 
     /* The readback's frame, on a GPU completion thread: its pixels are the
      * readback's buffer, borrowed for this call. */
-    [[nodiscard]] bool scanoutRead(const MetalReadbackFrame& frame) noexcept
-    {
+    [[nodiscard]] bool scanoutRead(const MetalReadbackFrame& frame) noexcept {
         CaptureFrame owned;
         try {
             owned.pixels.assign(frame.pixels.begin(), frame.pixels.end());
@@ -963,10 +847,8 @@ struct MetalPresentationState final :
         owned.width = frame.width;
         owned.height = frame.height;
         owned.format = frame.format;
-        finishCapture(
-            frame.generation,
-            frame.complete ? CaptureStatus::captured : CaptureStatus::failed,
-            std::move(owned));
+        finishCapture(frame.generation,
+            frame.complete ? CaptureStatus::captured : CaptureStatus::failed, std::move(owned));
         return true;
     }
 
@@ -983,8 +865,7 @@ struct MetalPresentationState final :
         if (!captureCurrent(serial))
             return;
         if (drawable.width == 0 || drawable.height == 0 ||
-            drawable.width > maximumCaptureDimension ||
-            drawable.height > maximumCaptureDimension) {
+            drawable.width > maximumCaptureDimension || drawable.height > maximumCaptureDimension) {
             finishCapture(serial, CaptureStatus::notOnScreen, {});
             return;
         }
@@ -997,16 +878,13 @@ struct MetalPresentationState final :
         const bool blank = cpu && cpuFrame.pixels.empty();
         id<MTLTexture> source = texture;
         if (cpu && !blank) {
-            source = makeFallbackTexture(
-                cpuFrame.width, cpuFrame.height,
-                frameDepthOf(cpuFrame.format));
+            source =
+                makeFallbackTexture(cpuFrame.width, cpuFrame.height, frameDepthOf(cpuFrame.format));
             if (source != nil) {
-                [source
-                    replaceRegion:MTLRegionMake2D(
-                        0, 0, cpuFrame.width, cpuFrame.height)
-                    mipmapLevel:0
-                    withBytes:cpuFrame.pixels.data()
-                    bytesPerRow:cpuFrame.rowBytes];
+                [source replaceRegion:MTLRegionMake2D(0, 0, cpuFrame.width, cpuFrame.height)
+                          mipmapLevel:0
+                            withBytes:cpuFrame.pixels.data()
+                          bytesPerRow:cpuFrame.rowBytes];
             }
             /* The texture holds the frame now: the copy is not kept next to
              * the target and the file. */
@@ -1024,17 +902,14 @@ struct MetalPresentationState final :
         descriptor.storageMode = MTLStorageModeShared;
         descriptor.usage = MTLTextureUsageRenderTarget;
         id<MTLTexture> target = [device newTextureWithDescriptor:descriptor];
-        id<MTLCommandBuffer> buffer =
-            target == nil ? nil : [captureCommandQueue commandBuffer];
-        MTLRenderPassDescriptor* pass =
-            [MTLRenderPassDescriptor renderPassDescriptor];
+        id<MTLCommandBuffer> buffer = target == nil ? nil : [captureCommandQueue commandBuffer];
+        MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
         pass.colorAttachments[0].texture = target;
         pass.colorAttachments[0].loadAction = MTLLoadActionClear;
         pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-        pass.colorAttachments[0].clearColor =
-            MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
-        id<MTLRenderCommandEncoder> encoder = buffer == nil ? nil :
-            [buffer renderCommandEncoderWithDescriptor:pass];
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
+        id<MTLRenderCommandEncoder> encoder =
+            buffer == nil ? nil : [buffer renderCommandEncoderWithDescriptor:pass];
         if (encoder == nil) {
             finishCapture(serial, CaptureStatus::failed, {});
             return;
@@ -1055,57 +930,53 @@ struct MetalPresentationState final :
         [buffer addCompletedHandler:^(id<MTLCommandBuffer> finished) {
             /* Whatever the handler does after this, the GPU is done with the
              * capture's buffer. */
-            const struct Landed {
-                std::atomic_int& count;
-                explicit Landed(std::atomic_int& inFlight) : count(inFlight)
-                {
-                    insidePictureHandler() = true;
-                }
-                ~Landed()
-                {
-                    insidePictureHandler() = false;
-                    count.fetch_sub(1, std::memory_order_acq_rel);
-                }
-            } landed {state->capturePicturesInFlight};
+          const struct Landed {
+              std::atomic_int& count;
+              explicit Landed(std::atomic_int& inFlight) : count(inFlight) {
+                  insidePictureHandler() = true;
+              }
+              ~Landed() {
+                  insidePictureHandler() = false;
+                  count.fetch_sub(1, std::memory_order_acq_rel);
+              }
+          } landed{state->capturePicturesInFlight};
 #if UML_GPU_VNC_STARTUP_TESTING
-            testing::captureStep(testing::CaptureStep::completed);
+          testing::captureStep(testing::CaptureStep::completed);
 #endif
-            if (finished.status != MTLCommandBufferStatusCompleted) {
+          if (finished.status != MTLCommandBufferStatusCompleted) {
+              state->finishCapture(serial, CaptureStatus::failed, {});
+              return;
+          }
+            /* The display may have stopped, or the capture ended, while the
+             * GPU worked: there is nothing left to copy the picture for. */
+          if (!state->captureCurrent(serial))
+              return;
+            /* This runs on a thread the GPU's other completions share: the
+             * copy of the picture is the capture's own thread's. */
+          dispatch_async(state->captureWork, ^{
+            if (!state->captureCurrent(serial))
+                return;
+#if UML_GPU_VNC_STARTUP_TESTING
+            testing::captureStep(testing::CaptureStep::copying);
+#endif
+            CaptureFrame frame;
+            try {
+                frame.rowBytes =
+                    static_cast<std::size_t>(target.width) * protocol::gpuBytesPerPixel;
+                frame.width = static_cast<std::uint32_t>(target.width);
+                frame.height = static_cast<std::uint32_t>(target.height);
+                frame.format = protocol::GpuFormat::b8g8r8a8Unorm;
+                frame.pixels.resize(frame.rowBytes * frame.height);
+                [target getBytes:frame.pixels.data()
+                     bytesPerRow:frame.rowBytes
+                      fromRegion:MTLRegionMake2D(0, 0, frame.width, frame.height)
+                     mipmapLevel:0];
+            } catch (...) {
                 state->finishCapture(serial, CaptureStatus::failed, {});
                 return;
             }
-            /* The display may have stopped, or the capture ended, while the
-             * GPU worked: there is nothing left to copy the picture for. */
-            if (!state->captureCurrent(serial))
-                return;
-            /* This runs on a thread the GPU's other completions share: the
-             * copy of the picture is the capture's own thread's. */
-            dispatch_async(state->captureWork, ^{
-                if (!state->captureCurrent(serial))
-                    return;
-#if UML_GPU_VNC_STARTUP_TESTING
-                testing::captureStep(testing::CaptureStep::copying);
-#endif
-                CaptureFrame frame;
-                try {
-                    frame.rowBytes = static_cast<std::size_t>(target.width) *
-                        protocol::gpuBytesPerPixel;
-                    frame.width = static_cast<std::uint32_t>(target.width);
-                    frame.height = static_cast<std::uint32_t>(target.height);
-                    frame.format = protocol::GpuFormat::b8g8r8a8Unorm;
-                    frame.pixels.resize(frame.rowBytes * frame.height);
-                    [target getBytes:frame.pixels.data()
-                         bytesPerRow:frame.rowBytes
-                          fromRegion:MTLRegionMake2D(
-                              0, 0, frame.width, frame.height)
-                         mipmapLevel:0];
-                } catch (...) {
-                    state->finishCapture(serial, CaptureStatus::failed, {});
-                    return;
-                }
-                state->finishCapture(
-                    serial, CaptureStatus::captured, std::move(frame));
-            });
+            state->finishCapture(serial, CaptureStatus::captured, std::move(frame));
+          });
         }];
         if (!captureCurrent(serial))
             return;
@@ -1127,8 +998,7 @@ struct MetalPresentationState final :
 
     /* Waits until the mirror's frames are off the GPU, within `limit`;
      * whether they are. */
-    [[nodiscard]] bool settleTap(std::chrono::milliseconds limit) noexcept
-    {
+    [[nodiscard]] bool settleTap(std::chrono::milliseconds limit) noexcept {
         return pollUntilZero(tapInFlight, limit);
     }
 
@@ -1136,27 +1006,23 @@ struct MetalPresentationState final :
      * the capture's queue holds is let run first (a block that is about to
      * commit has committed), then the readback of a scanout capture and the
      * command buffer of a picture are waited for. Whether all are done. */
-    [[nodiscard]] bool settleCapture(std::chrono::milliseconds limit) noexcept
-    {
+    [[nodiscard]] bool settleCapture(std::chrono::milliseconds limit) noexcept {
         const auto end = std::chrono::steady_clock::now() + limit;
         const auto left = [&] {
-            return std::max(
-                std::chrono::duration_cast<std::chrono::milliseconds>(
-                    end - std::chrono::steady_clock::now()),
+            return std::max(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                end - std::chrono::steady_clock::now()),
                 std::chrono::milliseconds::zero());
         };
         bool settled = true;
         if (!onCaptureQueue()) {
             const dispatch_semaphore_t reached = dispatch_semaphore_create(0);
             dispatch_async(captureWork, ^{
-                dispatch_semaphore_signal(reached);
+              dispatch_semaphore_signal(reached);
             });
-            settled = dispatch_semaphore_wait(
-                reached,
-                dispatch_time(
-                    DISPATCH_TIME_NOW,
-                    std::chrono::duration_cast<std::chrono::nanoseconds>(
-                        left()).count())) == 0;
+            settled =
+                dispatch_semaphore_wait(reached,
+                    dispatch_time(DISPATCH_TIME_NOW,
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(left()).count())) == 0;
         }
         std::shared_ptr<MetalReadback> readback;
         {
@@ -1170,11 +1036,10 @@ struct MetalPresentationState final :
     }
 
     [[nodiscard]] static bool pollUntilZero(
-        const std::atomic_int& count, std::chrono::milliseconds limit) noexcept
-    {
+        const std::atomic_int& count, std::chrono::milliseconds limit) noexcept {
         const auto end = std::chrono::steady_clock::now() + limit;
-        while (count.load(std::memory_order_acquire) > 0 &&
-               std::chrono::steady_clock::now() < end) {
+        while (
+            count.load(std::memory_order_acquire) > 0 && std::chrono::steady_clock::now() < end) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         return count.load(std::memory_order_acquire) <= 0;
@@ -1182,8 +1047,7 @@ struct MetalPresentationState final :
 
     /* True on a thread that runs a picture's completion handler, which a stop
      * it makes cannot wait for (shutdownCapture). */
-    [[nodiscard]] static bool& insidePictureHandler() noexcept
-    {
+    [[nodiscard]] static bool& insidePictureHandler() noexcept {
         static thread_local bool inside = false;
         return inside;
     }
@@ -1211,13 +1075,11 @@ struct MetalPresentationState final :
      * is booked. A shutdown made on the capture's own queue (a completion that
      * stops the display) does not drain it, and one made in a picture's
      * completion handler does not wait for that picture. */
-    void shutdownCapture() noexcept
-    {
+    void shutdownCapture() noexcept {
         const auto end = std::chrono::steady_clock::now() + captureShutdownWait;
         const auto left = [&] {
-            return std::max(
-                std::chrono::duration_cast<std::chrono::milliseconds>(
-                    end - std::chrono::steady_clock::now()),
+            return std::max(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                end - std::chrono::steady_clock::now()),
                 std::chrono::milliseconds::zero());
         };
         ReadbackBox readback;
@@ -1236,18 +1098,15 @@ struct MetalPresentationState final :
         const bool drained = onCaptureQueue() ||
             uml::platform::apple::wait_for_queue(
                 captureWork, std::max(left(), captureShutdownGrace));
-        const bool landed = insidePictureHandler() ||
-            pollUntilZero(capturePicturesInFlight, left());
+        const bool landed =
+            insidePictureHandler() || pollUntilZero(capturePicturesInFlight, left());
         if (!drained || !landed) {
-            std::fprintf(
-                stderr,
-                "Native Metal display: a capture was still %s at shutdown\n",
+            std::fprintf(stderr, "Native Metal display: a capture was still %s at shutdown\n",
                 !drained ? "running" : "on the GPU");
         }
     }
 
-    void drawableSizeChanged() noexcept
-    {
+    void drawableSizeChanged() noexcept {
         {
             std::lock_guard lock(presentationMutex);
             ++latestPresentationGeneration;
@@ -1255,14 +1114,12 @@ struct MetalPresentationState final :
         requestRedraw();
     }
 
-    [[nodiscard]] DisplayRotation currentRotation() const noexcept
-    {
+    [[nodiscard]] DisplayRotation currentRotation() const noexcept {
         std::lock_guard lock(presentationMutex);
         return displayRotation;
     }
 
-    [[nodiscard]] bool setRotation(DisplayRotation rotation) noexcept
-    {
+    [[nodiscard]] bool setRotation(DisplayRotation rotation) noexcept {
         {
             std::lock_guard lock(presentationMutex);
             if (displayRotation == rotation)
@@ -1275,14 +1132,10 @@ struct MetalPresentationState final :
     }
 
     [[nodiscard]] bool resize(
-        std::uint32_t width,
-        std::uint32_t height,
-        bool shouldRequestRedraw) noexcept
-    {
+        std::uint32_t width, std::uint32_t height, bool shouldRequestRedraw) noexcept {
         @autoreleasepool {
             try {
-                if (width == framebuffer.width() &&
-                    height == framebuffer.height()) {
+                if (width == framebuffer.width() && height == framebuffer.height()) {
                     return false;
                 }
                 {
@@ -1309,8 +1162,7 @@ struct MetalPresentationState final :
                     requestRedraw();
                 return true;
             } catch (...) {
-                if (!resizeFailureReported.exchange(
-                        true, std::memory_order_relaxed)) {
+                if (!resizeFailureReported.exchange(true, std::memory_order_relaxed)) {
                     std::fputs("Native Metal display resize failed\n", stderr);
                 }
                 return false;
@@ -1318,12 +1170,10 @@ struct MetalPresentationState final :
         }
     }
 
-    PresentOutcome present(const MetalScanout& scanout) noexcept
-    {
+    PresentOutcome present(const MetalScanout& scanout) noexcept {
         guestFrames.fetch_add(1, std::memory_order_relaxed);
         try {
-            if (!running.load(std::memory_order_acquire) ||
-                scanout.texture == nullptr) {
+            if (!running.load(std::memory_order_acquire) || scanout.texture == nullptr) {
                 return PresentOutcome::unsupported;
             }
             id<MTLTexture> texture = (__bridge id<MTLTexture>)scanout.texture;
@@ -1333,8 +1183,7 @@ struct MetalPresentationState final :
              * (a Venus Metal heap image has no pixels there: it shows
              * black). */
             if (!scanoutPassBinds(texture) || texture.device != device ||
-                texture.width < scanout.sourceWidth ||
-                texture.height < scanout.sourceHeight) {
+                texture.width < scanout.sourceWidth || texture.height < scanout.sourceHeight) {
                 return PresentOutcome::unsupported;
             }
             /* The pass scales the scanout rectangle into the drawable at the
@@ -1347,8 +1196,7 @@ struct MetalPresentationState final :
              * its drawable here, on the guest's thread, and not in the draw
              * that has the user interface's. A run of 8-bit frames never
              * builds it. */
-            if (scanout.tenBitAllowed &&
-                isTenBitPixelFormat(texture.pixelFormat))
+            if (scanout.tenBitAllowed && isTenBitPixelFormat(texture.pixelFormat))
                 (void)tenBitPipelines();
             bool superseded = false;
             {
@@ -1366,9 +1214,7 @@ struct MetalPresentationState final :
                 superseded = replaceContentLocked(true);
             }
             if (!directPathReported.exchange(true, std::memory_order_relaxed)) {
-                std::fputs(
-                    "Native display: direct Metal texture presentation\n",
-                    stderr);
+                std::fputs("Native display: direct Metal texture presentation\n", stderr);
             }
             markTapDirty();
             /* An accepted scanout is one offered frame, counted before the
@@ -1376,8 +1222,7 @@ struct MetalPresentationState final :
             offeredFrames.fetch_add(1, std::memory_order_release);
             requestRedraw();
             maybeReport();
-            return superseded ? PresentOutcome::dropped
-                              : PresentOutcome::presented;
+            return superseded ? PresentOutcome::dropped : PresentOutcome::presented;
         } catch (...) {
             return PresentOutcome::unsupported;
         }
@@ -1389,11 +1234,10 @@ struct MetalPresentationState final :
             std::lock_guard lock(presentationMutex);
             if (droppedScanout)
                 droppedFrames.fetch_add(1, std::memory_order_relaxed);
-            presentedPresentationGeneration = std::max(
-                presentedPresentationGeneration, presentationGeneration);
+            presentedPresentationGeneration =
+                std::max(presentedPresentationGeneration, presentationGeneration);
             flight.release();
-            pending = latestPresentationGeneration >
-                presentedPresentationGeneration;
+            pending = latestPresentationGeneration > presentedPresentationGeneration;
         }
         if (pending)
             requestRedraw();
@@ -1402,8 +1246,7 @@ struct MetalPresentationState final :
     /* The texture showing the framebuffer, freshly uploaded, or nil when
      * there is nothing to upload. Called with presentationMutex held, which
      * keeps the framebuffer at contentWidth by contentHeight. */
-    [[nodiscard]] id<MTLTexture> uploadFallbackLocked() noexcept
-    {
+    [[nodiscard]] id<MTLTexture> uploadFallbackLocked() noexcept {
         return uploadFramebufferLocked(fallbackTexture);
     }
 
@@ -1412,8 +1255,7 @@ struct MetalPresentationState final :
      * mirror has a slot (tapCpuTexture) that nothing else writes while the
      * GPU may still read it. */
     [[nodiscard]] id<MTLTexture> uploadFramebufferLocked(
-        __strong id<MTLTexture>& texture) noexcept
-    {
+        __strong id<MTLTexture>& texture) noexcept {
         std::lock_guard framebufferLock(framebuffer);
         if (!framebuffer.hasStorage()) {
             /* Cleared: the pass's clear is the whole picture. The texture
@@ -1423,43 +1265,34 @@ struct MetalPresentationState final :
             return nil;
         }
         const auto depth = framebuffer.depth();
-        if (texture == nil ||
-            texture.width != framebuffer.width() ||
+        if (texture == nil || texture.width != framebuffer.width() ||
             texture.height != framebuffer.height() ||
-            isTenBitPixelFormat(texture.pixelFormat) !=
-                (depth == FrameDepth::ten)) {
+            isTenBitPixelFormat(texture.pixelFormat) != (depth == FrameDepth::ten)) {
             /* Made here, under the same locks as the upload, so that the
              * framebuffer and its texture stay one snapshot. Creating it
              * costs far less than the upload this thread makes anyway. A
              * frame that changes depth makes another, as a size does. */
-            texture = makeFallbackTexture(
-                framebuffer.width(), framebuffer.height(), depth);
+            texture = makeFallbackTexture(framebuffer.width(), framebuffer.height(), depth);
             if (texture == nil) {
-                if (!fallbackFailureReported.exchange(
-                        true, std::memory_order_relaxed)) {
-                    std::fputs(
-                        "Native Metal display could not allocate its CPU "
-                        "fallback texture\n",
+                if (!fallbackFailureReported.exchange(true, std::memory_order_relaxed)) {
+                    std::fputs("Native Metal display could not allocate its CPU "
+                               "fallback texture\n",
                         stderr);
                 }
                 return nil;
             }
         }
-        [texture
-            replaceRegion:MTLRegionMake2D(
-                0, 0, framebuffer.width(), framebuffer.height())
-            mipmapLevel:0
-            withBytes:framebuffer.pixels().data()
-            bytesPerRow:framebuffer.rowBytes()];
+        [texture replaceRegion:MTLRegionMake2D(0, 0, framebuffer.width(), framebuffer.height())
+                   mipmapLevel:0
+                     withBytes:framebuffer.pixels().data()
+                   bytesPerRow:framebuffer.rowBytes()];
         return texture;
     }
 
     /* Display P3 as the system names it: the colour space a P3 frame's layer
      * is tagged with, made once. */
-    [[nodiscard]] static CGColorSpaceRef displayP3Space() noexcept
-    {
-        static CGColorSpaceRef space =
-            CGColorSpaceCreateWithName(kCGColorSpaceDisplayP3);
+    [[nodiscard]] static CGColorSpaceRef displayP3Space() noexcept {
+        static CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceDisplayP3);
         return space;
     }
 
@@ -1467,19 +1300,15 @@ struct MetalPresentationState final :
      * once on demand: its library and pipelines are the memory and time an
      * 8-bit run never spends. Nothing when Metal cannot build it, which
      * leaves the glass at 8 bits. */
-    [[nodiscard]] std::optional<ScanoutPipelines> tenBitPipelines() noexcept
-    {
+    [[nodiscard]] std::optional<ScanoutPipelines> tenBitPipelines() noexcept {
         std::lock_guard lock(tenPipelineMutex);
         if (!tenPipelinesFailed && !tenPipelines) {
             try {
-                tenPipelines = makeScanoutPipelines(
-                    device, MTLPixelFormatBGR10A2Unorm);
+                tenPipelines = makeScanoutPipelines(device, MTLPixelFormatBGR10A2Unorm);
                 tenBitPassBuilds.fetch_add(1, std::memory_order_relaxed);
             } catch (...) {
                 tenPipelinesFailed = true;
-                std::fputs(
-                    "Native display: no 10-bit pass, frames stay 8-bit\n",
-                    stderr);
+                std::fputs("Native display: no 10-bit pass, frames stay 8-bit\n", stderr);
             }
         }
         return tenPipelines;
@@ -1502,22 +1331,18 @@ struct MetalPresentationState final :
      * attachment's format (pipelineFor), so the frame is shown, at 8 bits.
      * Called by the one draw that holds the presentation. */
     void chooseDrawableFormat(
-        MTKView* view, CAMetalLayer* layer, bool ten,
-        bool eightBitSource) noexcept
-    {
+        MTKView* view, CAMetalLayer* layer, bool ten, bool eightBitSource) noexcept {
         const bool drawableIsTen = drawableTen.load(std::memory_order_acquire);
         if (ten == drawableIsTen || (ten && tenDrawableRefused) ||
             (eightBitSource && drawableIsTen))
             return;
         CAMetalLayer* target = layer;
-        if (target == nil && view != nil &&
-            [view.layer isKindOfClass:[CAMetalLayer class]]) {
+        if (target == nil && view != nil && [view.layer isKindOfClass:[CAMetalLayer class]]) {
             target = (CAMetalLayer*)view.layer;
         }
         if (target == nil)
             return;
-        const MTLPixelFormat wanted =
-            ten ? MTLPixelFormatBGR10A2Unorm : MTLPixelFormatBGRA8Unorm;
+        const MTLPixelFormat wanted = ten ? MTLPixelFormatBGR10A2Unorm : MTLPixelFormatBGRA8Unorm;
         std::lock_guard lock(layerMutex);
         /* As the colour tag: a presentation that has stopped no longer owns
          * the layer, and the stop reads what was written under this lock. */
@@ -1549,9 +1374,7 @@ struct MetalPresentationState final :
     /* The pass for a drawable of the format the render pass really has,
      * which may differ from the one just asked for (a drawable held from
      * before the format was written). */
-    [[nodiscard]] ScanoutPipelines pipelineSetFor(
-        MTLPixelFormat attachment) noexcept
-    {
+    [[nodiscard]] ScanoutPipelines pipelineSetFor(MTLPixelFormat attachment) noexcept {
         if (attachment == MTLPixelFormatBGR10A2Unorm) {
             if (const auto ten = tenBitPipelines())
                 return *ten;
@@ -1580,18 +1403,14 @@ struct MetalPresentationState final :
      * presentation. A run that has shown no Display P3 frame writes nothing
      * and reads nothing from the layer. */
     void tagLayerColour(
-        MTKView* view,
-        CAMetalLayer* layer,
-        std::optional<FrameColour> colour) noexcept
-    {
+        MTKView* view, CAMetalLayer* layer, std::optional<FrameColour> colour) noexcept {
         if (!colour)
             return;
         bool wide = *colour == FrameColour::displayP3;
         if (!wide && !layerTaggedWide.load(std::memory_order_acquire))
             return;
         CAMetalLayer* target = layer;
-        if (target == nil && view != nil &&
-            [view.layer isKindOfClass:[CAMetalLayer class]]) {
+        if (target == nil && view != nil && [view.layer isKindOfClass:[CAMetalLayer class]]) {
             target = (CAMetalLayer*)view.layer;
         }
         if (target == nil)
@@ -1611,8 +1430,7 @@ struct MetalPresentationState final :
             CGColorSpaceRef space = displayP3Space();
             if (space == nullptr)
                 return;
-            if (!layerTaggedWide.load(std::memory_order_relaxed) ||
-                taggedLayer != target) {
+            if (!layerTaggedWide.load(std::memory_order_relaxed) || taggedLayer != target) {
                 /* What this layer shows other frames in, to give back. */
                 CGColorSpaceRelease(layerBaseSpace);
                 layerBaseSpace = CGColorSpaceRetain(current);
@@ -1636,12 +1454,9 @@ struct MetalPresentationState final :
 
     /* With layerMutex held: the colour space the layer had before the first
      * Display P3 frame, unless it already has it. */
-    void giveBackLayerColourLocked(
-        CAMetalLayer* target, CGColorSpaceRef current) noexcept
-    {
+    void giveBackLayerColourLocked(CAMetalLayer* target, CGColorSpaceRef current) noexcept {
         const bool same = current == layerBaseSpace ||
-            (current != nullptr && layerBaseSpace != nullptr &&
-                CFEqual(current, layerBaseSpace));
+            (current != nullptr && layerBaseSpace != nullptr && CFEqual(current, layerBaseSpace));
         if (!same) {
             target.colorspace = layerBaseSpace;
             colourLayerWrites.fetch_add(1, std::memory_order_relaxed);
@@ -1655,8 +1470,7 @@ struct MetalPresentationState final :
      * another thread books it there; the layer is a weak reference, and one
      * that is gone needs nothing. Nothing is written for a run that never
      * tagged or changed the format. */
-    void restoreLayerColour() noexcept
-    {
+    void restoreLayerColour() noexcept {
         {
             /* Under the lock of the draw that tags: one in progress finishes
              * first, so that its tag is seen here. */
@@ -1668,29 +1482,25 @@ struct MetalPresentationState final :
         }
         auto state = shared_from_this();
         auto restore = ^{
-            std::lock_guard lock(state->layerMutex);
-            if (state->layerTaggedWide.exchange(
-                    false, std::memory_order_acq_rel)) {
-                CAMetalLayer* target = state->taggedLayer;
-                if (target != nil) {
-                    state->giveBackLayerColourLocked(
-                        target, target.colorspace);
-                }
-            }
-            if (state->drawableTen.exchange(
-                    false, std::memory_order_acq_rel)) {
-                MTKView* view = state->formatView;
-                CAMetalLayer* target = state->formatLayer;
-                @try {
-                    if (view != nil)
-                        view.colorPixelFormat = MTLPixelFormatBGRA8Unorm;
-                    else if (target != nil)
-                        target.pixelFormat = MTLPixelFormatBGRA8Unorm;
-                } @catch (NSException*) {
-                }
-                state->drawableFormatWrites.fetch_add(
-                    1, std::memory_order_relaxed);
-            }
+          std::lock_guard lock(state->layerMutex);
+          if (state->layerTaggedWide.exchange(false, std::memory_order_acq_rel)) {
+              CAMetalLayer* target = state->taggedLayer;
+              if (target != nil) {
+                  state->giveBackLayerColourLocked(target, target.colorspace);
+              }
+          }
+          if (state->drawableTen.exchange(false, std::memory_order_acq_rel)) {
+              MTKView* view = state->formatView;
+              CAMetalLayer* target = state->formatLayer;
+              @try {
+                  if (view != nil)
+                      view.colorPixelFormat = MTLPixelFormatBGRA8Unorm;
+                  else if (target != nil)
+                      target.pixelFormat = MTLPixelFormatBGRA8Unorm;
+              } @catch (NSException*) {
+              }
+              state->drawableFormatWrites.fetch_add(1, std::memory_order_relaxed);
+          }
         };
         if ([NSThread isMainThread])
             restore();
@@ -1706,11 +1516,8 @@ struct MetalPresentationState final :
      * request for the drawable took, and the frame it claimed. It asks for a
      * drawable once, and not at all when the waits of earlier draws of that
      * frame have used up its budget (`budget`). */
-    DrawOutcome draw(
-        MTKView* view,
-        CAMetalLayer* layer,
-        const DrawableBudget& budget = DrawableBudget::unlimited()) noexcept
-    {
+    DrawOutcome draw(MTKView* view, CAMetalLayer* layer,
+        const DrawableBudget& budget = DrawableBudget::unlimited()) noexcept {
         @autoreleasepool {
             std::uint64_t contentGeneration = 0;
             std::uint64_t presentationGeneration = 0;
@@ -1734,8 +1541,7 @@ struct MetalPresentationState final :
                     /* A flight that is closed has no frame to start: the
                      * presentation is ending (shutdown()). */
                     if (!flight.available() ||
-                        latestPresentationGeneration <=
-                            presentedPresentationGeneration) {
+                        latestPresentationGeneration <= presentedPresentationGeneration) {
                         return DrawResult::done;
                     }
                     contentGeneration = latestContentGeneration;
@@ -1749,9 +1555,8 @@ struct MetalPresentationState final :
                     }
                     cpuWidth = contentWidth;
                     cpuHeight = contentHeight;
-                    activeSampling = useCpu ?
-                        framebufferSampling(cpuWidth, cpuHeight) :
-                        std::optional<ScanoutSampling> {latestSampling};
+                    activeSampling = useCpu ? framebufferSampling(cpuWidth, cpuHeight)
+                                            : std::optional<ScanoutSampling>{latestSampling};
                     if (!activeSampling)
                         return DrawResult::done;
                     sourceTexture = useCpu ? nil : latestTexture;
@@ -1764,9 +1569,7 @@ struct MetalPresentationState final :
                      * this frame's draws used up its budget, the frame stays
                      * owed and nothing asks the layer. */
                     if (!(budget.allowanceFor(presentationGeneration) > 0.0)) {
-                        return DrawOutcome {
-                            DrawResult::unavailable, 0.0,
-                            presentationGeneration};
+                        return DrawOutcome{DrawResult::unavailable, 0.0, presentationGeneration};
                     }
                     /* A CPU frame's pixels are taken with its colour, in the
                      * one section that holds both. A frame with no pixels (the
@@ -1787,21 +1590,19 @@ struct MetalPresentationState final :
                  * chooseDrawableFormat). A blank frame has no depth, and the
                  * drawable stays as it is. */
                 if (sourceTexture != nil) {
-                    const bool tenBitSource =
-                        isTenBitPixelFormat(sourceTexture.pixelFormat);
-                    chooseDrawableFormat(
-                        view, layer, tenBitAllowed && tenBitSource,
-                        !tenBitSource);
+                    const bool tenBitSource = isTenBitPixelFormat(sourceTexture.pixelFormat);
+                    chooseDrawableFormat(view, layer, tenBitAllowed && tenBitSource, !tenBitSource);
                 }
                 tagLayerColour(view, layer, activeColour);
                 /* One request, which is the only thing timed. The view's
                  * render pass is made from the drawable it holds, so it asks
                  * for no other. */
                 const auto acquireStart = std::chrono::steady_clock::now();
-                id<CAMetalDrawable> drawable = view != nil ?
-                    view.currentDrawable : [layer nextDrawable];
-                const double acquireSeconds = std::chrono::duration<double>(
-                    std::chrono::steady_clock::now() - acquireStart).count();
+                id<CAMetalDrawable> drawable =
+                    view != nil ? view.currentDrawable : [layer nextDrawable];
+                const double acquireSeconds =
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - acquireStart)
+                        .count();
                 if (drawable == nil) {
                     /* Release the claim without retiring the generation: the
                      * frame was not shown, and the next guest frame asks for
@@ -1815,7 +1616,7 @@ struct MetalPresentationState final :
                             droppedFrames.fetch_add(1, std::memory_order_relaxed);
                     }
                     flight.release();
-                    return DrawOutcome {
+                    return DrawOutcome{
                         DrawResult::unavailable, acquireSeconds, presentationGeneration};
                 }
                 /* A guest can finish another frame while the layer holds the
@@ -1846,8 +1647,8 @@ struct MetalPresentationState final :
                 }
                 /* A drawable in hand is drawn into, whatever the request
                  * cost: the view's pass, or one made from the drawable. */
-                MTLClearColor clearColor = view != nil ?
-                    view.clearColor : MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
+                MTLClearColor clearColor =
+                    view != nil ? view.clearColor : MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
                 MTLRenderPassDescriptor* pass =
                     view != nil ? view.currentRenderPassDescriptor : nil;
                 if (pass == nil) {
@@ -1861,8 +1662,7 @@ struct MetalPresentationState final :
                         std::lock_guard presentationLock(presentationMutex);
                         /* A resize since the claim is shown by its own
                          * generation. */
-                        current = contentWidth == cpuWidth &&
-                            contentHeight == cpuHeight;
+                        current = contentWidth == cpuWidth && contentHeight == cpuHeight;
                     }
                     if (!current) {
                         finishPresentation(presentationGeneration, claimedScanout);
@@ -1873,15 +1673,15 @@ struct MetalPresentationState final :
                  * clear, presents the pass's clear alone. It still retires
                  * its generation through the completed handler below. */
                 const bool drawSource = sourceTexture != nil;
-                MTLViewport viewport {};
+                MTLViewport viewport{};
                 if (drawSource) {
-                    const auto presented = presentedDisplaySize(
-                        activeSampling->content, activeRotation);
-                    const auto fitted = aspectFitRectangle(
-                        static_cast<double>(drawable.texture.width),
-                        static_cast<double>(drawable.texture.height),
-                        static_cast<double>(presented.width),
-                        static_cast<double>(presented.height));
+                    const auto presented =
+                        presentedDisplaySize(activeSampling->content, activeRotation);
+                    const auto fitted =
+                        aspectFitRectangle(static_cast<double>(drawable.texture.width),
+                            static_cast<double>(drawable.texture.height),
+                            static_cast<double>(presented.width),
+                            static_cast<double>(presented.height));
                     if (fitted.width <= 0.0 || fitted.height <= 0.0) {
                         finishPresentation(presentationGeneration, claimedScanout);
                         return DrawResult::done;
@@ -1911,20 +1711,13 @@ struct MetalPresentationState final :
                 if (drawSource) {
                     /* One pass, whatever the depth of the frame or of the
                      * drawable: the pass of the drawable's own format. */
-                    encodeScanoutPass(
-                        encoder,
-                        pipelineSetFor(
-                            pass.colorAttachments[0].texture.pixelFormat)
+                    encodeScanoutPass(encoder,
+                        pipelineSetFor(pass.colorAttachments[0].texture.pixelFormat)
                             .forTexture(sourceTexture),
-                        sourceTexture,
-                        *activeSampling,
-                        activeRotation,
-                        viewport);
+                        sourceTexture, *activeSampling, activeRotation, viewport);
                     scanoutPasses.fetch_add(1, std::memory_order_relaxed);
-                    if (tenBitAllowed &&
-                        isTenBitPixelFormat(sourceTexture.pixelFormat)) {
-                        tenBitFrames.fetch_add(
-                            1, std::memory_order_relaxed);
+                    if (tenBitAllowed && isTenBitPixelFormat(sourceTexture.pixelFormat)) {
+                        tenBitFrames.fetch_add(1, std::memory_order_relaxed);
                     }
                 }
                 [encoder endEncoding];
@@ -1941,9 +1734,8 @@ struct MetalPresentationState final :
 #endif
                 auto state = shared_from_this();
                 [buffer addCompletedHandler:^(id<MTLCommandBuffer>) {
-                    state->presentedFrames.fetch_add(
-                        1, std::memory_order_relaxed);
-                    state->finishPresentation(presentationGeneration, false);
+                  state->presentedFrames.fetch_add(1, std::memory_order_relaxed);
+                  state->finishPresentation(presentationGeneration, false);
                 }];
                 /* A stop that gave up on this frame (shutdown()'s bound) has
                  * been told there is none: nothing is committed after it. */
@@ -1953,8 +1745,7 @@ struct MetalPresentationState final :
                 }
                 [buffer commit];
             } catch (...) {
-                if (!renderFailureReported.exchange(
-                        true, std::memory_order_relaxed)) {
+                if (!renderFailureReported.exchange(true, std::memory_order_relaxed)) {
                     std::fputs("Native Metal display failed\n", stderr);
                 }
                 if (presentationGeneration != 0) {
@@ -1971,8 +1762,7 @@ struct MetalPresentationState final :
      * frames fall in five bins: under 10 ms, 10-14, 14-20, 20-50, 50 or more.
      * Only a run that prints statistics keeps them. */
     OnscreenIntervals onscreen;
-    static void reportOnscreen(const OnscreenIntervals::Window& sample, double seconds) noexcept
-    {
+    static void reportOnscreen(const OnscreenIntervals::Window& sample, double seconds) noexcept {
         const auto& gaps = sample.gaps;
         std::fprintf(stderr,
             "Native display onscreen: shown %.1f/s missed %llu/total "
@@ -1987,34 +1777,27 @@ struct MetalPresentationState final :
     }
 #endif
 
-    DisplayStatistics snapshot() const noexcept
-    {
-        return DisplayStatistics {
+    DisplayStatistics snapshot() const noexcept {
+        return DisplayStatistics{
             .guestFrames = guestFrames.load(std::memory_order_relaxed),
             .presentedFrames = presentedFrames.load(std::memory_order_relaxed),
             .droppedFrames = droppedFrames.load(std::memory_order_relaxed),
-            .cpuFallbackFrames =
-                cpuFallbackFrames.load(std::memory_order_relaxed),
+            .cpuFallbackFrames = cpuFallbackFrames.load(std::memory_order_relaxed),
             .offeredFrames = offeredFrames.load(std::memory_order_acquire),
-            .colourLayerWrites =
-                colourLayerWrites.load(std::memory_order_relaxed),
+            .colourLayerWrites = colourLayerWrites.load(std::memory_order_relaxed),
             .colourTapWrites = colourTapWrites.load(std::memory_order_relaxed),
             .tenBitFrames = tenBitFrames.load(std::memory_order_relaxed),
-            .drawableFormatWrites =
-                drawableFormatWrites.load(std::memory_order_relaxed),
+            .drawableFormatWrites = drawableFormatWrites.load(std::memory_order_relaxed),
             .scanoutPasses = scanoutPasses.load(std::memory_order_relaxed),
-            .tenBitPassBuilds =
-                tenBitPassBuilds.load(std::memory_order_relaxed),
+            .tenBitPassBuilds = tenBitPassBuilds.load(std::memory_order_relaxed),
         };
     }
 
-    void reportFinal() const noexcept
-    {
+    void reportFinal() const noexcept {
         if (frameStatisticsInterval() <= 0.0)
             return;
         const DisplayStatistics total = snapshot();
-        std::fprintf(
-            stderr,
+        std::fprintf(stderr,
             "Native display final: guest %llu presented %llu dropped %llu "
             "cpu-fallback %llu\n",
             static_cast<unsigned long long>(total.guestFrames),
@@ -2022,15 +1805,12 @@ struct MetalPresentationState final :
             static_cast<unsigned long long>(total.droppedFrames),
             static_cast<unsigned long long>(total.cpuFallbackFrames));
         /* What showing Display P3 cost: nothing, for a run of sRGB frames. */
-        std::fprintf(
-            stderr,
-            "Native display colour: layer-tags %llu tap-tags %llu\n",
+        std::fprintf(stderr, "Native display colour: layer-tags %llu tap-tags %llu\n",
             static_cast<unsigned long long>(total.colourLayerWrites),
             static_cast<unsigned long long>(total.colourTapWrites));
         /* What showing ten bits cost: nothing, for a run of 8-bit frames,
          * whose every frame is one pass. */
-        std::fprintf(
-            stderr,
+        std::fprintf(stderr,
             "Native display depth: ten-bit-frames %llu drawable-format-writes "
             "%llu scanout-passes %llu ten-bit-pass-builds %llu\n",
             static_cast<unsigned long long>(total.tenBitFrames),
@@ -2039,18 +1819,17 @@ struct MetalPresentationState final :
             static_cast<unsigned long long>(total.tenBitPassBuilds));
     }
 
-    void maybeReport() noexcept
-    {
+    void maybeReport() noexcept {
         const double interval = frameStatisticsInterval();
         if (interval <= 0.0)
             return;
-        const auto now = static_cast<std::uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now().time_since_epoch()).count());
+        const auto now =
+            static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch())
+                    .count());
         auto previous = reportedAt.load(std::memory_order_relaxed);
         if (previous == 0) {
-            reportedAt.compare_exchange_strong(
-                previous, now, std::memory_order_relaxed);
+            reportedAt.compare_exchange_strong(previous, now, std::memory_order_relaxed);
             return;
         }
         if (now <= previous)
@@ -2061,8 +1840,8 @@ struct MetalPresentationState final :
         /* A slow console must not let a second reporter race the saved
          * totals or stall the thread offering the next frame. */
         std::unique_lock lock(reportMutex, std::try_to_lock);
-        if (!lock || !reportedAt.compare_exchange_strong(
-                previous, now, std::memory_order_relaxed)) {
+        if (!lock ||
+            !reportedAt.compare_exchange_strong(previous, now, std::memory_order_relaxed)) {
             return;
         }
         const DisplayStatistics total = snapshot();
@@ -2075,22 +1854,18 @@ struct MetalPresentationState final :
         const auto guest = total.guestFrames - reportedGuestFrames;
         const auto presented = total.presentedFrames - reportedPresentedFrames;
         const auto dropped = total.droppedFrames - reportedDroppedFrames;
-        const auto fallback =
-            total.cpuFallbackFrames - reportedCpuFallbackFrames;
+        const auto fallback = total.cpuFallbackFrames - reportedCpuFallbackFrames;
         reportedGuestFrames = total.guestFrames;
         reportedPresentedFrames = total.presentedFrames;
         reportedDroppedFrames = total.droppedFrames;
         reportedCpuFallbackFrames = total.cpuFallbackFrames;
-        std::fprintf(
-            stderr,
+        std::fprintf(stderr,
             "Native display frames: guest %.1f/s presented %.1f/s dropped "
             "%.1f/s (%.1f%%) cpu-fallback %.1f/s | totals guest %llu "
             "presented %llu dropped %llu cpu-fallback %llu\n",
-            static_cast<double>(guest) / seconds,
-            static_cast<double>(presented) / seconds,
+            static_cast<double>(guest) / seconds, static_cast<double>(presented) / seconds,
             static_cast<double>(dropped) / seconds,
-            guest == 0 ? 0.0 : 100.0 * static_cast<double>(dropped) /
-                static_cast<double>(guest),
+            guest == 0 ? 0.0 : 100.0 * static_cast<double>(dropped) / static_cast<double>(guest),
             static_cast<double>(fallback) / seconds,
             static_cast<unsigned long long>(total.guestFrames),
             static_cast<unsigned long long>(total.presentedFrames),
@@ -2109,19 +1884,19 @@ struct MetalPresentationState final :
      * bits (tenBitPipelines). */
     std::mutex tenPipelineMutex;
     std::optional<ScanoutPipelines> tenPipelines;
-    bool tenPipelinesFailed {};
+    bool tenPipelinesFailed{};
     std::thread tapThread;
-    std::atomic_bool tapDirty {};
-    std::atomic_int tapInFlight {};
-    CVMetalTextureCacheRef tapTextureCache {};
-    CVPixelBufferPoolRef tapPool {};
-    std::uint32_t tapPoolWidth {};
-    std::uint32_t tapPoolHeight {};
-    std::uint64_t tapFrames {};
+    std::atomic_bool tapDirty{};
+    std::atomic_int tapInFlight{};
+    CVMetalTextureCacheRef tapTextureCache{};
+    CVPixelBufferPoolRef tapPool{};
+    std::uint32_t tapPoolWidth{};
+    std::uint32_t tapPoolHeight{};
+    std::uint64_t tapFrames{};
     /* The pixels of the CPU framebuffer for the mirror's frames in flight,
      * one texture each (see TapSlot). */
     std::array<id<MTLTexture>, 2> tapCpuTexture;
-    std::array<std::atomic_bool, 2> tapCpuBusy {};
+    std::array<std::atomic_bool, 2> tapCpuBusy{};
     id<MTLTexture> fallbackTexture;
     id<MTLTexture> latestTexture;
     ScanoutSampling latestSampling;
@@ -2134,179 +1909,151 @@ struct MetalPresentationState final :
     FrameCaptureCompletion captureDone;
     /* From a capture's request (captureFile) to its written file. */
     CaptureFileBook captureFiles;
-    std::uint32_t captureSerial {};
+    std::uint32_t captureSerial{};
     /* What the codes of the frame the capture in flight reads mean. */
-    CaptureEncoding captureEncoding {};
+    CaptureEncoding captureEncoding{};
     /* The readback of the scanout capture in flight; the capture ends with
      * it. */
     ReadbackBox captureReadback;
     /* The picture captures whose command buffer is committed and not yet
      * completed (capturePresented). */
-    std::atomic_int capturePicturesInFlight {};
+    std::atomic_int capturePicturesInFlight{};
     /* The capture's own queue for GPU work and thread for everything else,
      * apart from the view's draws. Its tag tells a block that runs on it. */
     id<MTLCommandQueue> captureCommandQueue;
     dispatch_queue_t captureWork;
-    char captureQueueTag {};
+    char captureQueueTag{};
     std::mutex callbackMutex;
     std::function<void()> redrawCallback;
     mutable std::mutex presentationMutex;
-    std::uint64_t latestContentGeneration {1};
+    std::uint64_t latestContentGeneration{1};
     bool unclaimedScanout{};
-    std::uint64_t latestPresentationGeneration {1};
-    std::uint64_t presentedPresentationGeneration {};
+    std::uint64_t latestPresentationGeneration{1};
+    std::uint64_t presentedPresentationGeneration{};
     std::uint32_t contentWidth;
     std::uint32_t contentHeight;
-    DisplayRotation displayRotation {DisplayRotation::upright};
-    bool latestIsCpu {true};
+    DisplayRotation displayRotation{DisplayRotation::upright};
+    bool latestIsCpu{true};
     /* The colour of the CPU frame the framebuffer holds, which is the frame's
      * only together with its pixels (updateCpuFrame). */
-    FrameColour latestCpuColour {FrameColour::srgb};
+    FrameColour latestCpuColour{FrameColour::srgb};
     /* Whether the layer was last tagged Display P3 (read first by every draw,
      * so that a run of sRGB frames takes no lock); the layer, and the colour
      * space it had before, under layerMutex. */
-    std::atomic_bool layerTaggedWide {};
+    std::atomic_bool layerTaggedWide{};
     std::mutex layerMutex;
     __weak CAMetalLayer* taggedLayer;
-    CGColorSpaceRef layerBaseSpace {};
+    CGColorSpaceRef layerBaseSpace{};
     /* Whether the drawable's pixel format was last written BGR10A2Unorm
      * (chooseDrawableFormat), the layer or view it was written to, and
      * whether the layer refused it. Under layerMutex, but for the flag's own
      * reads. */
-    std::atomic_bool drawableTen {};
-    bool tenDrawableRefused {};
+    std::atomic_bool drawableTen{};
+    bool tenDrawableRefused{};
     __weak CAMetalLayer* formatLayer;
     __weak MTKView* formatView;
     /* The frame on the GPU, claimed under presentationMutex with the
      * generations it shows and released by its completed handler. */
     FrameFlight flight;
-    std::atomic_bool running {true};
-    std::atomic_bool directPathReported {};
-    std::atomic_bool renderFailureReported {};
-    std::atomic_bool fallbackFailureReported {};
-    std::atomic_bool resizeFailureReported {};
-    std::atomic_uint64_t guestFrames {};
-    std::atomic_uint64_t presentedFrames {};
-    std::atomic_uint64_t droppedFrames {};
-    std::atomic_uint64_t cpuFallbackFrames {};
-    std::atomic_uint64_t offeredFrames {};
-    std::atomic_uint64_t colourLayerWrites {};
-    std::atomic_uint64_t colourTapWrites {};
-    std::atomic_uint64_t tenBitFrames {};
-    std::atomic_uint64_t drawableFormatWrites {};
-    std::atomic_uint64_t scanoutPasses {};
-    std::atomic_uint64_t tenBitPassBuilds {};
+    std::atomic_bool running{true};
+    std::atomic_bool directPathReported{};
+    std::atomic_bool renderFailureReported{};
+    std::atomic_bool fallbackFailureReported{};
+    std::atomic_bool resizeFailureReported{};
+    std::atomic_uint64_t guestFrames{};
+    std::atomic_uint64_t presentedFrames{};
+    std::atomic_uint64_t droppedFrames{};
+    std::atomic_uint64_t cpuFallbackFrames{};
+    std::atomic_uint64_t offeredFrames{};
+    std::atomic_uint64_t colourLayerWrites{};
+    std::atomic_uint64_t colourTapWrites{};
+    std::atomic_uint64_t tenBitFrames{};
+    std::atomic_uint64_t drawableFormatWrites{};
+    std::atomic_uint64_t scanoutPasses{};
+    std::atomic_uint64_t tenBitPassBuilds{};
     std::mutex reportMutex;
-    std::atomic_uint64_t reportedAt {};
-    std::uint64_t reportedGuestFrames {};
-    std::uint64_t reportedPresentedFrames {};
-    std::uint64_t reportedDroppedFrames {};
-    std::uint64_t reportedCpuFallbackFrames {};
+    std::atomic_uint64_t reportedAt{};
+    std::uint64_t reportedGuestFrames{};
+    std::uint64_t reportedPresentedFrames{};
+    std::uint64_t reportedDroppedFrames{};
+    std::uint64_t reportedCpuFallbackFrames{};
 };
 
-MetalPresentation::MetalPresentation(
-    std::uint32_t width, std::uint32_t height)
-    : state_(std::make_shared<MetalPresentationState>(width, height))
-{
+MetalPresentation::MetalPresentation(std::uint32_t width, std::uint32_t height)
+    : state_(std::make_shared<MetalPresentationState>(width, height)) {
     state_->startTap();
 }
 
-MetalPresentation::~MetalPresentation()
-{
+MetalPresentation::~MetalPresentation() {
     shutdown();
 }
 
-void MetalPresentation::setRedrawCallback(std::function<void()> callback)
-{
+void MetalPresentation::setRedrawCallback(std::function<void()> callback) {
     std::lock_guard lock(state_->callbackMutex);
     state_->redrawCallback = std::move(callback);
 }
 
-void* MetalPresentation::device() const noexcept
-{
+void* MetalPresentation::device() const noexcept {
     return (__bridge void*)state_->device;
 }
 
-ScanoutFramebuffer& MetalPresentation::framebuffer() noexcept
-{
+ScanoutFramebuffer& MetalPresentation::framebuffer() noexcept {
     return state_->framebuffer;
 }
 
-const ScanoutFramebuffer& MetalPresentation::framebuffer() const noexcept
-{
+const ScanoutFramebuffer& MetalPresentation::framebuffer() const noexcept {
     return state_->framebuffer;
 }
 
 bool MetalPresentation::resize(
-    std::uint32_t width,
-    std::uint32_t height,
-    bool requestRedraw) noexcept
-{
+    std::uint32_t width, std::uint32_t height, bool requestRedraw) noexcept {
     return state_->resize(width, height, requestRedraw);
 }
 
-DisplayRotation MetalPresentation::rotation() const noexcept
-{
+DisplayRotation MetalPresentation::rotation() const noexcept {
     return state_->currentRotation();
 }
 
-bool MetalPresentation::setRotation(DisplayRotation rotation) noexcept
-{
+bool MetalPresentation::setRotation(DisplayRotation rotation) noexcept {
     return state_->setRotation(rotation);
 }
 
-void MetalPresentation::drawableSizeChanged() noexcept
-{
+void MetalPresentation::drawableSizeChanged() noexcept {
     state_->drawableSizeChanged();
 }
 
-void MetalPresentation::publishCpuFrame() noexcept
-{
+void MetalPresentation::publishCpuFrame() noexcept {
     state_->publishCpuFrame();
 }
 
-void MetalPresentation::publishCpuFrame(
-    const FrameDescription& description) noexcept
-{
+void MetalPresentation::publishCpuFrame(const FrameDescription& description) noexcept {
     state_->publishCpuFrame(&description);
 }
 
 bool MetalPresentation::updateCpuFrame(
-    const FrameDescription& description,
-    const std::function<bool(ScanoutFramebuffer&)>& write)
-{
+    const FrameDescription& description, const std::function<bool(ScanoutFramebuffer&)>& write) {
     return state_->updateCpuFrame(description, write);
 }
 
-PresentOutcome MetalPresentation::present(
-    const MetalScanout& scanout) noexcept
-{
+PresentOutcome MetalPresentation::present(const MetalScanout& scanout) noexcept {
     return state_->present(scanout);
 }
 
-DrawOutcome MetalPresentation::draw(
-    void* nativeView, DrawableBudget budget) noexcept
-{
+DrawOutcome MetalPresentation::draw(void* nativeView, DrawableBudget budget) noexcept {
     return state_->draw((__bridge MTKView*)nativeView, nil, budget);
 }
 
-void MetalPresentation::drawLayer(void* metalLayer) noexcept
-{
+void MetalPresentation::drawLayer(void* metalLayer) noexcept {
     (void)state_->draw(nil, (__bridge CAMetalLayer*)metalLayer);
 }
 
 std::optional<PresentedGeometry> MetalPresentation::presentedGeometry(
-    DisplaySize drawable) const noexcept
-{
+    DisplaySize drawable) const noexcept {
     return state_->presentedGeometry(drawable);
 }
 
-void MetalPresentation::captureFrame(
-    CaptureGeometry geometry,
-    DisplaySize drawable,
-    CaptureAdmission admit,
-    FrameCaptureCompletion done) noexcept
-{
+void MetalPresentation::captureFrame(CaptureGeometry geometry, DisplaySize drawable,
+    CaptureAdmission admit, FrameCaptureCompletion done) noexcept {
     state_->captureFrame(geometry, drawable, std::move(admit), std::move(done));
 }
 
@@ -2315,30 +2062,25 @@ void MetalPresentation::captureFile(CaptureGeometry geometry, DisplaySize drawab
     state_->captureFile(geometry, drawable, std::move(admit), std::move(done));
 }
 
-DisplayStatistics MetalPresentation::statistics() const noexcept
-{
+DisplayStatistics MetalPresentation::statistics() const noexcept {
     return state_->snapshot();
 }
 
-void MetalPresentation::recordCpuFallbackFrame() noexcept
-{
+void MetalPresentation::recordCpuFallbackFrame() noexcept {
     state_->cpuFallbackFrames.fetch_add(1, std::memory_order_relaxed);
 }
 
-void MetalPresentation::recordGuestUpdate() noexcept
-{
+void MetalPresentation::recordGuestUpdate() noexcept {
     state_->offeredFrames.fetch_add(1, std::memory_order_release);
 }
 
-bool MetalPresentation::settle(std::chrono::milliseconds timeout) noexcept
-{
+bool MetalPresentation::settle(std::chrono::milliseconds timeout) noexcept {
     if (!state_)
         return true;
     const auto end = std::chrono::steady_clock::now() + timeout;
     const auto left = [&] {
-        return std::max(
-            std::chrono::duration_cast<std::chrono::milliseconds>(
-                end - std::chrono::steady_clock::now()),
+        return std::max(std::chrono::duration_cast<std::chrono::milliseconds>(
+                            end - std::chrono::steady_clock::now()),
             std::chrono::milliseconds::zero());
     };
     bool settled = state_->flight.settle(timeout);
@@ -2349,10 +2091,8 @@ bool MetalPresentation::settle(std::chrono::milliseconds timeout) noexcept
     return settled;
 }
 
-void MetalPresentation::shutdown() noexcept
-{
-    if (!state_ ||
-        !state_->running.exchange(false, std::memory_order_acq_rel)) {
+void MetalPresentation::shutdown() noexcept {
+    if (!state_ || !state_->running.exchange(false, std::memory_order_acq_rel)) {
         return;
     }
     /* No frame starts from here, and the one on the GPU is waited for: the
@@ -2361,9 +2101,8 @@ void MetalPresentation::shutdown() noexcept
      * is a few milliseconds of GPU work; the bound is for a GPU that has
      * stopped answering. */
     if (!state_->flight.close(shutdownFrameWait)) {
-        std::fputs(
-            "Native Metal display: a frame was still on the GPU at "
-            "shutdown\n",
+        std::fputs("Native Metal display: a frame was still on the GPU at "
+                   "shutdown\n",
             stderr);
     }
     state_->reportFinal();

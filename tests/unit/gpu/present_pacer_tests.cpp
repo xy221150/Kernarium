@@ -21,8 +21,8 @@ using uml::gpu::LinkFrameRate;
 using uml::gpu::PresentPacer;
 using uml::testing::require;
 
-constexpr LinkFrameRate high {80.0F, 120.0F, 120.0F};
-constexpr LinkFrameRate normal {60.0F, 60.0F, 60.0F};
+constexpr LinkFrameRate high{80.0F, 120.0F, 120.0F};
+constexpr LinkFrameRate normal{60.0F, 60.0F, 60.0F};
 
 /* The link as the display runs it, on a clock the test moves a millisecond at
  * a time: a guest that offers frames at a rate that can change, a link that
@@ -32,56 +32,61 @@ constexpr LinkFrameRate normal {60.0F, 60.0F, 60.0F};
 class Link {
 public:
     explicit Link(double ceiling = 120.0, PresentPacer::Parameters parameters = {})
-        : pacer_(parameters)
-        , ceiling_(ceiling)
-    {
-    }
+        : pacer_(parameters), ceiling_(ceiling) {}
 
-    void setGuestRate(double framesPerSecond) { guestRate_ = framesPerSecond; }
-    void setCeiling(double ceiling) { ceiling_ = ceiling; }
+    void setGuestRate(double framesPerSecond) {
+        guestRate_ = framesPerSecond;
+    }
+    void setCeiling(double ceiling) {
+        ceiling_ = ceiling;
+    }
     /* The peak-to-peak jitter of a guest frame's time (1 ms by default; none
      * makes a guest as even as a fake clock can). */
-    void setJitter(double seconds) { jitter_ = seconds; }
+    void setJitter(double seconds) {
+        jitter_ = seconds;
+    }
     /* The next `count` draws find no drawable (a transient failure of the
      * view's drawable or render pass), and show nothing. */
-    void failNextDraws(unsigned count) { failures_ = count; }
+    void failNextDraws(unsigned count) {
+        failures_ = count;
+    }
     /* Each draw that finds no drawable has waited this long for it, on the
      * thread that draws (a layer waits up to a second for a drawable that the
      * display holds). */
-    void setDrawableWait(double seconds) { drawableWait_ = seconds; }
+    void setDrawableWait(double seconds) {
+        drawableWait_ = seconds;
+    }
     /* What each request for a drawable waits, in the order the draws make
      * them (the last repeats), whether the request finds one or not: the
      * waits of one frame that no single wait stands for. */
-    void setRequestWaits(std::vector<double> seconds)
-    {
+    void setRequestWaits(std::vector<double> seconds) {
         requestWaits_ = std::move(seconds);
         requestsMade_ = 0;
     }
     /* A frame arrives on the next tick that presents, after the tick took its
      * flag and before the draw claims the newest frame: the draw is of that
      * frame, and the flag it left set is the next tick's. */
-    void arriveBeforeNextClaim() { arriveBeforeClaim_ = true; }
+    void arriveBeforeNextClaim() {
+        arriveBeforeClaim_ = true;
+    }
     /* The link is made again, as when the scene it was on disconnects and
      * another activates before the next tick: the pacer wakes at once, with
      * whatever the display owes the newest frame. */
-    void rebind()
-    {
+    void rebind() {
         asleep_ = false;
         ++wakes_;
         request(pacer_.wake(now_, frames_, ceiling_));
         nextTick_ = now_ + 1.0 / tickRate();
     }
     /* One frame, now, whatever the guest rate. */
-    void offer()
-    {
+    void offer() {
         ++frames_;
         arrived();
         wake();
     }
 
     /* Runs `seconds` more. */
-    void run(double seconds)
-    {
+    void run(double seconds) {
         const double end = now_ + seconds;
         while (now_ < end) {
             now_ += step;
@@ -91,35 +96,59 @@ public:
         }
     }
 
-    [[nodiscard]] double now() const { return now_; }
-    [[nodiscard]] std::uint64_t frames() const { return frames_; }
+    [[nodiscard]] double now() const {
+        return now_;
+    }
+    [[nodiscard]] std::uint64_t frames() const {
+        return frames_;
+    }
     /* Draws that showed a frame, and draws made (a failed one included). */
-    [[nodiscard]] std::uint64_t presents() const { return presents_; }
-    [[nodiscard]] std::uint64_t draws() const { return draws_; }
+    [[nodiscard]] std::uint64_t presents() const {
+        return presents_;
+    }
+    [[nodiscard]] std::uint64_t draws() const {
+        return draws_;
+    }
     /* The requests the draws made of the layer for a drawable. */
-    [[nodiscard]] std::uint64_t requestsMade() const { return requestsMade_; }
+    [[nodiscard]] std::uint64_t requestsMade() const {
+        return requestsMade_;
+    }
     /* The time the draws spent waiting for a drawable, all on the thread that
      * draws. */
-    [[nodiscard]] double mainThreadSeconds() const { return mainThread_; }
+    [[nodiscard]] double mainThreadSeconds() const {
+        return mainThread_;
+    }
     /* A frame has arrived that no draw has shown. */
-    [[nodiscard]] bool frameWaiting() const { return unshown_; }
-    [[nodiscard]] std::uint64_t ticks() const { return ticks_; }
-    [[nodiscard]] std::uint64_t wakes() const { return wakes_; }
-    [[nodiscard]] bool asleep() const { return asleep_; }
-    [[nodiscard]] unsigned rate() const { return pacer_.rate(); }
-    [[nodiscard]] const std::vector<LinkFrameRate>& requests() const
-    {
+    [[nodiscard]] bool frameWaiting() const {
+        return unshown_;
+    }
+    [[nodiscard]] std::uint64_t ticks() const {
+        return ticks_;
+    }
+    [[nodiscard]] std::uint64_t wakes() const {
+        return wakes_;
+    }
+    [[nodiscard]] bool asleep() const {
+        return asleep_;
+    }
+    [[nodiscard]] unsigned rate() const {
+        return pacer_.rate();
+    }
+    [[nodiscard]] const std::vector<LinkFrameRate>& requests() const {
         return requests_;
     }
     /* When the link last asked for a range other than the one before. */
-    [[nodiscard]] double lastRequestAt() const { return lastRequestAt_; }
-    [[nodiscard]] double longestWait() const { return longestWait_; }
+    [[nodiscard]] double lastRequestAt() const {
+        return lastRequestAt_;
+    }
+    [[nodiscard]] double longestWait() const {
+        return longestWait_;
+    }
 
 private:
     static constexpr double step = 0.001;
 
-    void guestFrame()
-    {
+    void guestFrame() {
         if (guestRate_ <= 0.0)
             return;
         /* Frame times with a deterministic jitter of up to a millisecond. */
@@ -131,24 +160,21 @@ private:
             wake();
             seed_ = seed_ * 1103515245U + 12345U;
             const double jitter =
-                (static_cast<double>((seed_ >> 16U) % 1000U) / 1000.0 - 0.5) *
-                jitter_;
+                (static_cast<double>((seed_ >> 16U) % 1000U) / 1000.0 - 0.5) * jitter_;
             nextFrame_ += 1.0 / guestRate_ + jitter;
         }
     }
 
     /* The producer's side: the flag the tick takes, and the frame that stays
      * unshown until a draw shows it. */
-    void arrived()
-    {
+    void arrived() {
         if (!unshown_)
             waitingSince_ = now_;
         unshown_ = true;
         waiting_ = true;
     }
 
-    void wake()
-    {
+    void wake() {
         if (!asleep_)
             return;
         asleep_ = false;
@@ -158,8 +184,7 @@ private:
         nextTick_ = now_ + 1.0 / tickRate();
     }
 
-    void request(LinkFrameRate range)
-    {
+    void request(LinkFrameRate range) {
         if (requests_.empty() || !(requests_.back() == range)) {
             requests_.push_back(range);
             lastRequestAt_ = now_;
@@ -167,21 +192,22 @@ private:
         preferred_ = range.preferred;
     }
 
-    [[nodiscard]] double tickRate() const { return preferred_; }
+    [[nodiscard]] double tickRate() const {
+        return preferred_;
+    }
 
     /* What the next request waits: the plan, or the wait of a request that
      * finds no drawable. */
-    double requestWait(bool fails)
-    {
+    double requestWait(bool fails) {
         ++requestsMade_;
         if (!requestWaits_.empty()) {
-            return requestWaits_[std::min<std::size_t>(requestsMade_ - 1, requestWaits_.size() - 1)];
+            return requestWaits_[std::min<std::size_t>(
+                requestsMade_ - 1, requestWaits_.size() - 1)];
         }
         return fails ? drawableWait_ : 0.0;
     }
 
-    void tick()
-    {
+    void tick() {
         ++ticks_;
         /* The tick takes the flag before it decides, as the display does. */
         const bool waiting = std::exchange(waiting_, false);
@@ -226,35 +252,34 @@ private:
 
     PresentPacer pacer_;
     double ceiling_;
-    double now_ {};
-    double guestRate_ {};
-    double nextFrame_ {};
-    double nextTick_ {};
-    double preferred_ {120.0};
-    double lastRequestAt_ {};
-    double waitingSince_ {};
-    double longestWait_ {};
-    double jitter_ {0.001};
-    std::uint32_t seed_ {1};
-    std::uint64_t frames_ {};
-    std::uint64_t presents_ {};
-    std::uint64_t draws_ {};
-    unsigned failures_ {};
-    double drawableWait_ {};
+    double now_{};
+    double guestRate_{};
+    double nextFrame_{};
+    double nextTick_{};
+    double preferred_{120.0};
+    double lastRequestAt_{};
+    double waitingSince_{};
+    double longestWait_{};
+    double jitter_{0.001};
+    std::uint32_t seed_{1};
+    std::uint64_t frames_{};
+    std::uint64_t presents_{};
+    std::uint64_t draws_{};
+    unsigned failures_{};
+    double drawableWait_{};
     std::vector<double> requestWaits_;
-    std::uint64_t requestsMade_ {};
-    bool arriveBeforeClaim_ {};
-    double mainThread_ {};
-    std::uint64_t ticks_ {};
-    std::uint64_t wakes_ {};
-    bool waiting_ {};
-    bool unshown_ {};
-    bool asleep_ {true};
+    std::uint64_t requestsMade_{};
+    bool arriveBeforeClaim_{};
+    double mainThread_{};
+    std::uint64_t ticks_{};
+    std::uint64_t wakes_{};
+    bool waiting_{};
+    bool unshown_{};
+    bool asleep_{true};
     std::vector<LinkFrameRate> requests_;
 };
 
-void aLinkThatWakesAsksForTheFastestRateTheCeilingAllows()
-{
+void aLinkThatWakesAsksForTheFastestRateTheCeilingAllows() {
     PresentPacer pacer;
     require(pacer.wake(1.0, 0, 120.0) == high, "a 120 Hz ceiling");
     require(pacer.rate() == 120);
@@ -275,14 +300,13 @@ void aLinkThatWakesAsksForTheFastestRateTheCeilingAllows()
         require(pacer.wake(5.0, 0, ceiling) == high, "100 and over is the 120 step");
 }
 
-void aSixtyHertzGuestSettlesAtSixtyAndKeepsNoFasterLink()
-{
+void aSixtyHertzGuestSettlesAtSixtyAndKeepsNoFasterLink() {
     Link link;
     link.setGuestRate(60.0);
     link.run(3.0);
     require(link.rate() == 60, "the link settled at 60");
-    require(link.requests().size() == 2 && link.requests()[0] == high &&
-                link.requests()[1] == normal,
+    require(
+        link.requests().size() == 2 && link.requests()[0] == high && link.requests()[1] == normal,
         "one wake at 120 and one step down");
     require(link.lastRequestAt() < 1.3, "settled on the first second's evidence");
     /* Nearly every frame is presented (two that arrive between ticks are
@@ -297,20 +321,17 @@ void aSixtyHertzGuestSettlesAtSixtyAndKeepsNoFasterLink()
     require(ticks >= 118 && ticks <= 122, "60 ticks a second at the 60 step");
 }
 
-void aOneHundredTwentyHertzGuestKeepsTheFastLink()
-{
+void aOneHundredTwentyHertzGuestKeepsTheFastLink() {
     Link link;
     link.setGuestRate(120.0);
     link.run(4.0);
     require(link.rate() == 120);
-    require(link.requests().size() == 1 && link.requests()[0] == high,
-        "no change of range at all");
+    require(link.requests().size() == 1 && link.requests()[0] == high, "no change of range at all");
     require(link.presents() * 10U >= link.frames() * 9U, "almost every frame");
     require(link.longestWait() < 0.0105, "a frame waits at most a tick");
 }
 
-void aGuestThatRendersFasterMakesTheLinkRiseAtOnce()
-{
+void aGuestThatRendersFasterMakesTheLinkRiseAtOnce() {
     Link link;
     link.setGuestRate(60.0);
     /* Settled at 60 after the first second, and 2 s after that change. */
@@ -324,8 +345,7 @@ void aGuestThatRendersFasterMakesTheLinkRiseAtOnce()
     require(link.requests().back() == high);
 }
 
-void aGuestThatSlowsDownMakesTheLinkFallAfterASustainedStretch()
-{
+void aGuestThatSlowsDownMakesTheLinkFallAfterASustainedStretch() {
     Link link;
     link.setGuestRate(120.0);
     link.run(1.0);
@@ -350,8 +370,7 @@ void aGuestThatSlowsDownMakesTheLinkFallAfterASustainedStretch()
 enum class Start { high, mid };
 constexpr Start allStarts[] = {Start::high, Start::mid};
 
-void putOnStep(Link& link, Start start)
-{
+void putOnStep(Link& link, Start start) {
     if (start == Start::high)
         return;
     link.setGuestRate(45.0);
@@ -364,11 +383,10 @@ void putOnStep(Link& link, Start start)
  * shows every frame up to the 60 of its mode: a guest of 60 or less is on the
  * 60 step, which shows 60, and one at 63 or more has the 120 step. What a
  * step shows is checked for a guest well under it. */
-void aSteadyGuestIsNeverShownFewerFramesThanTheSettingOffPathBeyondTwo()
-{
+void aSteadyGuestIsNeverShownFewerFramesThanTheSettingOffPathBeyondTwo() {
     for (const Start start : allStarts) {
-        for (const double guest : {20.0, 30.0, 31.0, 33.0, 35.0, 45.0, 55.0,
-                 59.0, 60.0, 63.0, 65.0, 70.0, 80.0, 100.0, 119.0, 120.0}) {
+        for (const double guest : {20.0, 30.0, 31.0, 33.0, 35.0, 45.0, 55.0, 59.0, 60.0, 63.0, 65.0,
+                 70.0, 80.0, 100.0, 119.0, 120.0}) {
             Link link;
             link.setJitter(0.0);
             putOnStep(link, start);
@@ -386,13 +404,11 @@ void aSteadyGuestIsNeverShownFewerFramesThanTheSettingOffPathBeyondTwo()
             const auto frames = link.frames();
             const auto presents = link.presents();
             link.run(2.0);
-            const double shown =
-                static_cast<double>(link.presents() - presents) / 2.0;
-            const double offered =
-                static_cast<double>(link.frames() - frames) / 2.0;
+            const double shown = static_cast<double>(link.presents() - presents) / 2.0;
+            const double offered = static_cast<double>(link.frames() - frames) / 2.0;
             if (shown < offered - 2.0)
-                std::fprintf(stderr, "guest %.0f from start %d is shown %.1f of %.1f\n",
-                    guest, static_cast<int>(start), shown, offered);
+                std::fprintf(stderr, "guest %.0f from start %d is shown %.1f of %.1f\n", guest,
+                    static_cast<int>(start), shown, offered);
             require(shown >= offered - 2.0, "an even guest is shown whole, less 2");
         }
     }
@@ -401,8 +417,7 @@ void aSteadyGuestIsNeverShownFewerFramesThanTheSettingOffPathBeyondTwo()
 /* A guest that speeds up to 63 or more, from any step the link has settled
  * on, has the 120 step within 2 s and one tick (1/60 s on the 60 step) of the
  * speed-up. */
-void aGuestThatSpeedsUpToSixtyThreeOrMoreReachesTheHighStepWithinTwoSecondsAndATick()
-{
+void aGuestThatSpeedsUpToSixtyThreeOrMoreReachesTheHighStepWithinTwoSecondsAndATick() {
     for (const double before : {24.0, 45.0, 58.0}) {
         for (const double guest : {63.0, 64.0, 65.0, 70.0, 90.0, 119.0}) {
             Link link;
@@ -411,8 +426,8 @@ void aGuestThatSpeedsUpToSixtyThreeOrMoreReachesTheHighStepWithinTwoSecondsAndAT
             link.setGuestRate(guest);
             link.run(2.0 + 1.0 / 60.0);
             if (link.rate() != 120)
-                std::fprintf(stderr, "guest %.0f after %.0f is on the %u step\n",
-                    guest, before, link.rate());
+                std::fprintf(stderr, "guest %.0f after %.0f is on the %u step\n", guest, before,
+                    link.rate());
             require(link.rate() == 120, "the 120 step within 2 s and a tick");
         }
     }
@@ -420,17 +435,15 @@ void aGuestThatSpeedsUpToSixtyThreeOrMoreReachesTheHighStepWithinTwoSecondsAndAT
 
 /* A steady speed-up changes the rate once: the rise measure supports the
  * step it has risen to, so the fall measure (which lags it) is not asked. */
-void aSteadySpeedUpChangesTheRateOnce()
-{
+void aSteadySpeedUpChangesTheRateOnce() {
     struct Change {
         double before;
         double after;
         unsigned step;
     };
-    for (const Change change : {Change {50.0, 70.0, 120}, Change {25.0, 63.0, 120},
-             Change {30.0, 70.0, 120}, Change {55.0, 65.0, 120},
-             Change {58.0, 63.0, 120}, Change {45.0, 64.0, 120},
-             Change {60.0, 120.0, 120}, Change {20.0, 40.0, 60}}) {
+    for (const Change change : {Change{50.0, 70.0, 120}, Change{25.0, 63.0, 120},
+             Change{30.0, 70.0, 120}, Change{55.0, 65.0, 120}, Change{58.0, 63.0, 120},
+             Change{45.0, 64.0, 120}, Change{60.0, 120.0, 120}, Change{20.0, 40.0, 60}}) {
         Link link;
         link.setGuestRate(change.before);
         link.run(6.0);
@@ -439,8 +452,8 @@ void aSteadySpeedUpChangesTheRateOnce()
         link.run(8.0);
         const auto changes = link.requests().size() - requests;
         if (changes != (change.step == 120 ? 1U : 0U))
-            std::fprintf(stderr, "%.0f -> %.0f made %zu changes\n", change.before,
-                change.after, changes);
+            std::fprintf(
+                stderr, "%.0f -> %.0f made %zu changes\n", change.before, change.after, changes);
         require(changes == (change.step == 120 ? 1U : 0U),
             "one change for a speed-up over the threshold, none under it");
         require(link.rate() == change.step);
@@ -453,15 +466,14 @@ void aSteadySpeedUpChangesTheRateOnce()
  * measure that disagree cannot take the link up and down on every tick. The
  * reviewers counted 169 changes in 12 s for 57 and 64 before the fall waited
  * for the rise measure. */
-void aGuestThatAlternatesAcrossTheThresholdChangesTheRateAtMostOncePerHalfCycle()
-{
+void aGuestThatAlternatesAcrossTheThresholdChangesTheRateAtMostOncePerHalfCycle() {
     struct Pair {
         double slow;
         double fast;
     };
-    for (const Pair pair : {Pair {57.0, 64.0}, Pair {58.0, 66.0}, Pair {50.0, 70.0},
-             Pair {40.0, 70.0}, Pair {20.0, 40.0}, Pair {60.0, 80.0},
-             Pair {62.0, 82.0}, Pair {60.0, 120.0}, Pair {30.0, 80.0}}) {
+    for (const Pair pair :
+        {Pair{57.0, 64.0}, Pair{58.0, 66.0}, Pair{50.0, 70.0}, Pair{40.0, 70.0}, Pair{20.0, 40.0},
+            Pair{60.0, 80.0}, Pair{62.0, 82.0}, Pair{60.0, 120.0}, Pair{30.0, 80.0}}) {
         for (const double half : {0.25, 0.5, 1.0, 1.5, 2.0}) {
             for (const Start start : allStarts) {
                 Link link;
@@ -492,10 +504,9 @@ void aGuestThatAlternatesAcrossTheThresholdChangesTheRateAtMostOncePerHalfCycle(
 /* A guest that alternates across the threshold in halves of a second or
  * less, with its mean over it, stays on the 120 step and makes no change
  * once the link has settled. */
-void aGuestThatAlternatesAboveTheThresholdOnAverageStaysOnTheHighStep()
-{
-    for (const auto [slow, fast] : {std::pair {60.0, 80.0}, std::pair {62.0, 82.0},
-             std::pair {60.0, 120.0}, std::pair {70.0, 74.0}}) {
+void aGuestThatAlternatesAboveTheThresholdOnAverageStaysOnTheHighStep() {
+    for (const auto [slow, fast] : {std::pair{60.0, 80.0}, std::pair{62.0, 82.0},
+             std::pair{60.0, 120.0}, std::pair{70.0, 74.0}}) {
         for (const double half : {0.25, 0.5, 1.0}) {
             for (const Start start : allStarts) {
                 Link link;
@@ -512,8 +523,8 @@ void aGuestThatAlternatesAboveTheThresholdOnAverageStaysOnTheHighStep()
                 const auto requests = link.requests().size();
                 alternate(8.0);
                 if (link.requests().size() != requests || link.rate() != 120)
-                    std::fprintf(stderr, "%.0f<->%.0f half %.2f s from start %d changed\n",
-                        slow, fast, half, static_cast<int>(start));
+                    std::fprintf(stderr, "%.0f<->%.0f half %.2f s from start %d changed\n", slow,
+                        fast, half, static_cast<int>(start));
                 require(link.requests().size() == requests);
                 require(link.rate() == 120, "the 120 step");
             }
@@ -522,11 +533,10 @@ void aGuestThatAlternatesAboveTheThresholdOnAverageStaysOnTheHighStep()
 }
 
 /* A steady guest makes no request after the link has settled. */
-void aSteadyGuestMakesNoLinkFlip()
-{
+void aSteadyGuestMakesNoLinkFlip() {
     for (const Start start : allStarts) {
-        for (const double guest : {20.0, 30.0, 45.0, 59.0, 60.0, 61.0, 62.0,
-                 63.0, 66.0, 80.0, 120.0}) {
+        for (const double guest :
+            {20.0, 30.0, 45.0, 59.0, 60.0, 61.0, 62.0, 63.0, 66.0, 80.0, 120.0}) {
             Link link;
             putOnStep(link, start);
             link.setGuestRate(guest);
@@ -534,10 +544,9 @@ void aSteadyGuestMakesNoLinkFlip()
             const auto requests = link.requests().size();
             link.run(8.0);
             if (link.requests().size() != requests)
-                std::fprintf(stderr, "guest %.0f from start %d changed the range\n",
-                    guest, static_cast<int>(start));
-            require(link.requests().size() == requests,
-                "a steady guest changed the range");
+                std::fprintf(stderr, "guest %.0f from start %d changed the range\n", guest,
+                    static_cast<int>(start));
+            require(link.requests().size() == requests, "a steady guest changed the range");
         }
     }
 }
@@ -546,9 +555,7 @@ void aSteadyGuestMakesNoLinkFlip()
  * as the display link runs: a tick on a 120 Hz grid, every other one on the
  * 60 step, and a wake at the start. Returns the seconds after `from` of each
  * change in (from, from + length]. */
-std::vector<double> stepChanges(
-    const std::vector<double>& arrivals, double from, double length)
-{
+std::vector<double> stepChanges(const std::vector<double>& arrivals, double from, double length) {
     PresentPacer pacer;
     (void)pacer.wake(0.0, 0, 120.0);
     std::size_t offered = 0;
@@ -570,8 +577,7 @@ std::vector<double> stepChanges(
 }
 
 /* A uniform pseudo-random number in [-1, 1) from a seed that advances. */
-double nextOffset(std::uint32_t& seed)
-{
+double nextOffset(std::uint32_t& seed) {
     seed = seed * 1103515245U + 12345U;
     return static_cast<double>((seed >> 16U) % 2000U) / 1000.0 - 1.0;
 }
@@ -580,8 +586,7 @@ double nextOffset(std::uint32_t& seed)
  * `jitter` seconds early or late at most, from `phase`, to `seconds`. */
 template <typename RateAt>
 std::vector<double> jitteredArrivals(
-    RateAt rateAt, double seconds, double jitter, double phase, std::uint32_t seed)
-{
+    RateAt rateAt, double seconds, double jitter, double phase, std::uint32_t seed) {
     std::vector<double> arrivals;
     double ideal = phase;
     while (ideal < seconds) {
@@ -613,8 +618,7 @@ struct Groups {
     double amplitude;
 };
 
-std::vector<double> groupedArrivals(const Groups& g)
-{
+std::vector<double> groupedArrivals(const Groups& g) {
     constexpr double pi = 3.141592653589793;
     std::vector<double> arrivals;
     for (int i = 1; i <= 180; ++i)
@@ -639,8 +643,7 @@ std::vector<double> groupedArrivals(const Groups& g)
 }
 
 /* The changes of a grouped guest in the 12 s that follow its settling. */
-std::size_t changesOfGroups(const Groups& g)
-{
+std::size_t changesOfGroups(const Groups& g) {
     return stepChanges(groupedArrivals(g), 4.0 + (g.half == 2 ? 8.0 : 6.0), 12.0).size();
 }
 
@@ -652,42 +655,41 @@ std::size_t changesOfGroups(const Groups& g)
  * source made the step flip up to 44 times in 12 s, because early and late
  * frames move the count of a second by two between ticks. The first patterns
  * are those two reviewers found; the rest is a scan around them. */
-void aGuestWhoseFramesArriveInGroupsAlternatesAtMostOncePerHalfCycle()
-{
+void aGuestWhoseFramesArriveInGroupsAlternatesAtMostOncePerHalfCycle() {
     struct Found {
         double amplitude;
         int half, slow, fast, slowCycles, fastCycles, slowShift, fastShift;
     };
-    for (const Found f : {Found {0.001, 2, 57, 64, 1, 1, 0, 2}, Found {0.002, 2, 57, 64, 1, 1, 5, 2},
-             Found {0.002, 2, 58, 66, 3, 1, 3, 3}, Found {0.002, 1, 57, 64, 1, 1, 5, 2},
-             Found {0.003, 2, 57, 64, 1, 1, 6, 2}, Found {0.003, 2, 58, 66, 1, 1, 6, 2},
-             Found {0.003, 2, 50, 70, 1, 1, 0, 2}, Found {0.003, 2, 40, 70, 1, 1, 0, 2},
-             Found {0.003, 2, 60, 80, 2, 1, 6, 4}, Found {0.003, 1, 57, 64, 1, 1, 6, 2},
-             Found {0.004, 2, 57, 64, 3, 3, 2, 7}, Found {0.004, 2, 58, 66, 1, 1, 6, 2},
-             Found {0.004, 2, 50, 70, 1, 1, 5, 3}, Found {0.004, 2, 40, 70, 1, 1, 0, 2},
-             Found {0.004, 2, 60, 80, 3, 1, 0, 0}, Found {0.004, 2, 62, 82, 3, 1, 5, 0},
-             Found {0.004, 2, 30, 80, 1, 1, 0, 2}, Found {0.004, 1, 57, 64, 3, 1, 6, 2},
-             Found {0.004, 1, 50, 70, 1, 1, 5, 2}}) {
-        const Groups g {f.slow, f.fast, f.half, f.slowCycles, f.fastCycles,
-            f.slowShift, f.fastShift, f.amplitude};
+    for (const Found f : {Found{0.001, 2, 57, 64, 1, 1, 0, 2}, Found{0.002, 2, 57, 64, 1, 1, 5, 2},
+             Found{0.002, 2, 58, 66, 3, 1, 3, 3}, Found{0.002, 1, 57, 64, 1, 1, 5, 2},
+             Found{0.003, 2, 57, 64, 1, 1, 6, 2}, Found{0.003, 2, 58, 66, 1, 1, 6, 2},
+             Found{0.003, 2, 50, 70, 1, 1, 0, 2}, Found{0.003, 2, 40, 70, 1, 1, 0, 2},
+             Found{0.003, 2, 60, 80, 2, 1, 6, 4}, Found{0.003, 1, 57, 64, 1, 1, 6, 2},
+             Found{0.004, 2, 57, 64, 3, 3, 2, 7}, Found{0.004, 2, 58, 66, 1, 1, 6, 2},
+             Found{0.004, 2, 50, 70, 1, 1, 5, 3}, Found{0.004, 2, 40, 70, 1, 1, 0, 2},
+             Found{0.004, 2, 60, 80, 3, 1, 0, 0}, Found{0.004, 2, 62, 82, 3, 1, 5, 0},
+             Found{0.004, 2, 30, 80, 1, 1, 0, 2}, Found{0.004, 1, 57, 64, 3, 1, 6, 2},
+             Found{0.004, 1, 50, 70, 1, 1, 5, 2}}) {
+        const Groups g{f.slow, f.fast, f.half, f.slowCycles, f.fastCycles, f.slowShift, f.fastShift,
+            f.amplitude};
         const auto changes = changesOfGroups(g);
         const auto bound = static_cast<std::size_t>(12 / g.half) + 1U;
         if (changes > bound)
-            std::fprintf(stderr, "%d/%d half %d s amplitude %.3f: %zu changes, bound %zu\n",
-                g.slow, g.fast, g.half, g.amplitude, changes, bound);
+            std::fprintf(stderr, "%d/%d half %d s amplitude %.3f: %zu changes, bound %zu\n", g.slow,
+                g.fast, g.half, g.amplitude, changes, bound);
         require(changes <= bound, "a found pattern changed the step too often");
     }
     for (const double amplitude : {0.0, 0.001, 0.002, 0.003, 0.004}) {
         for (const int half : {2, 1}) {
-            for (const auto [slow, fast] : {std::pair {57, 64}, std::pair {58, 66},
-                     std::pair {50, 70}, std::pair {40, 70}, std::pair {60, 80},
-                     std::pair {62, 82}, std::pair {60, 120}, std::pair {30, 80}}) {
+            for (const auto [slow, fast] :
+                {std::pair{57, 64}, std::pair{58, 66}, std::pair{50, 70}, std::pair{40, 70},
+                    std::pair{60, 80}, std::pair{62, 82}, std::pair{60, 120}, std::pair{30, 80}}) {
                 for (const int slowCycles : {1, 3}) {
                     for (const int fastCycles : {1, 3}) {
                         for (const int slowShift : {0, 6}) {
                             for (const int fastShift : {0, 2}) {
-                                const Groups g {slow, fast, half, slowCycles, fastCycles,
-                                    slowShift, fastShift, amplitude};
+                                const Groups g{slow, fast, half, slowCycles, fastCycles, slowShift,
+                                    fastShift, amplitude};
                                 const auto changes = changesOfGroups(g);
                                 const auto bound = static_cast<std::size_t>(12 / half) + 1U;
                                 if (changes > bound)
@@ -695,7 +697,8 @@ void aGuestWhoseFramesArriveInGroupsAlternatesAtMostOncePerHalfCycle()
                                         "%d/%d half %d s amplitude %.3f cycles %d/%d shifts %d/%d: %zu changes, bound %zu\n",
                                         slow, fast, half, amplitude, slowCycles, fastCycles,
                                         slowShift, fastShift, changes, bound);
-                                require(changes <= bound, "a grouped guest changed the step too often");
+                                require(
+                                    changes <= bound, "a grouped guest changed the step too often");
                             }
                         }
                     }
@@ -708,14 +711,13 @@ void aGuestWhoseFramesArriveInGroupsAlternatesAtMostOncePerHalfCycle()
 /* The same bound for a guest whose frames are each early or late by up to 0,
  * 1, 2 or 4 ms around the ideal times of a rate that alternates, among them
  * pairs that straddle the threshold closely (60.5 and 62.5). */
-void aGuestWhoseFramesAreEarlyAndLateAlternatesAtMostOncePerHalfCycle()
-{
-    for (const auto [slow, fast] : {std::pair {57.0, 64.0}, std::pair {58.0, 66.0},
-             std::pair {50.0, 70.0}, std::pair {40.0, 70.0}, std::pair {20.0, 40.0},
-             std::pair {60.0, 80.0}, std::pair {62.0, 82.0}, std::pair {60.0, 120.0},
-             std::pair {30.0, 80.0}, std::pair {60.0, 63.0}, std::pair {61.0, 63.0},
-             std::pair {60.0, 62.6}, std::pair {59.0, 64.0}, std::pair {55.0, 68.0},
-             std::pair {60.5, 62.5}}) {
+void aGuestWhoseFramesAreEarlyAndLateAlternatesAtMostOncePerHalfCycle() {
+    for (const auto [slow, fast] :
+        {std::pair{57.0, 64.0}, std::pair{58.0, 66.0}, std::pair{50.0, 70.0}, std::pair{40.0, 70.0},
+            std::pair{20.0, 40.0}, std::pair{60.0, 80.0}, std::pair{62.0, 82.0},
+            std::pair{60.0, 120.0}, std::pair{30.0, 80.0}, std::pair{60.0, 63.0},
+            std::pair{61.0, 63.0}, std::pair{60.0, 62.6}, std::pair{59.0, 64.0},
+            std::pair{55.0, 68.0}, std::pair{60.5, 62.5}}) {
         for (const double half : {0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0}) {
             for (const double jitter : {0.0, 0.001, 0.002, 0.004}) {
                 for (unsigned phase = 0; phase < 3; ++phase) {
@@ -733,7 +735,8 @@ void aGuestWhoseFramesAreEarlyAndLateAlternatesAtMostOncePerHalfCycle()
                             std::fprintf(stderr,
                                 "%.1f/%.1f half %.2f s jitter %.3f phase %u lead %.0f: %zu changes, bound %zu\n",
                                 slow, fast, half, jitter, phase, lead, changes, bound);
-                        require(changes <= bound, "an early and late guest changed the step too often");
+                        require(
+                            changes <= bound, "an early and late guest changed the step too often");
                     }
                 }
             }
@@ -746,21 +749,21 @@ void aGuestWhoseFramesAreEarlyAndLateAlternatesAtMostOncePerHalfCycle()
  * ticks), makes no change after the link has settled when it renders 60 or
  * less or 63 or more, and one at most between them (a rise where the rise
  * measure is reached, never left again, or a fall). */
-void aSteadyGuestOfFiftyNineToSixtyThreeChangesTheStepAtMostOnceAfterSettling()
-{
+void aSteadyGuestOfFiftyNineToSixtyThreeChangesTheStepAtMostOnceAfterSettling() {
     for (const double jitter : {0.0, 0.001, 0.002, 0.004}) {
         for (int tenths = 590; tenths <= 630; ++tenths) {
             const double guest = tenths / 10.0;
             for (unsigned phase = 0; phase < 12; ++phase) {
                 for (const double lead : {0.0, 50.0}) {
                     const auto arrivals = jitteredArrivals(
-                        [&](double time) { return time < 4.0 && lead > 0.0 ? lead : guest; },
-                        24.0, jitter, phase * 0.00113, 101U + phase);
+                        [&](double time) { return time < 4.0 && lead > 0.0 ? lead : guest; }, 24.0,
+                        jitter, phase * 0.00113, 101U + phase);
                     const auto changes = stepChanges(arrivals, 10.0, 12.0).size();
                     const bool between = guest > 60.0 && guest < 63.0;
                     if (changes > (between ? 1U : 0U))
-                        std::fprintf(stderr, "guest %.1f jitter %.3f phase %u lead %.0f: %zu changes\n",
-                            guest, jitter, phase, lead, changes);
+                        std::fprintf(stderr,
+                            "guest %.1f jitter %.3f phase %u lead %.0f: %zu changes\n", guest,
+                            jitter, phase, lead, changes);
                     require(changes <= (between ? 1U : 0U), "a steady guest changed the step");
                 }
             }
@@ -772,8 +775,7 @@ void aSteadyGuestOfFiftyNineToSixtyThreeChangesTheStepAtMostOnceAfterSettling()
  * between frames, so that the frame times drift: with up to 2 ms a guest of 59
  * to 63 changes the step at most once in the 12 s after it settles, and not at
  * all at 60 or less or 63 or more. */
-void aSteadyGuestOfFiftyNineToSixtyThreeWithIntervalJitterChangesTheStepAtMostOnce()
-{
+void aSteadyGuestOfFiftyNineToSixtyThreeWithIntervalJitterChangesTheStepAtMostOnce() {
     for (const double jitter : {0.0, 0.001, 0.002}) {
         for (int tenths = 590; tenths <= 630; ++tenths) {
             const double guest = tenths / 10.0;
@@ -802,8 +804,7 @@ void aSteadyGuestOfFiftyNineToSixtyThreeWithIntervalJitterChangesTheStepAtMostOn
  * guarantee is the dwell, no two changes within 2 s of each other, where the
  * reviewers' fixture changed it five times, two of them 100 ms apart. A
  * guest of 60 or less, or 63 or more, makes no change after it settles. */
-void aSteadyGuestWithFourMillisecondsOfIntervalJitterNeverChangesTheStepTwiceInTheDwell()
-{
+void aSteadyGuestWithFourMillisecondsOfIntervalJitterNeverChangesTheStepTwiceInTheDwell() {
     for (int tenths = 590; tenths <= 630; ++tenths) {
         const double guest = tenths / 10.0;
         for (const Start start : allStarts) {
@@ -822,8 +823,8 @@ void aSteadyGuestWithFourMillisecondsOfIntervalJitterNeverChangesTheStepTwiceInT
                 requests = link.requests().size();
                 ++changes;
                 if (last >= 0.0 && link.lastRequestAt() - last < 2.0 - 1e-9)
-                    std::fprintf(stderr, "guest %.1f from start %d: changes %.3f s apart\n",
-                        guest, static_cast<int>(start), link.lastRequestAt() - last);
+                    std::fprintf(stderr, "guest %.1f from start %d: changes %.3f s apart\n", guest,
+                        static_cast<int>(start), link.lastRequestAt() - last);
                 require(last < 0.0 || link.lastRequestAt() - last >= 2.0 - 1e-9,
                     "two changes within the dwell");
                 last = link.lastRequestAt();
@@ -840,8 +841,7 @@ void aSteadyGuestWithFourMillisecondsOfIntervalJitterNeverChangesTheStepTwiceInT
  * after that rise (the measures would take it down in a second); 90 again
  * takes it up no sooner than 2 s after the fall. A ceiling under the step is
  * not waited for. */
-void aStepChangeWaitsForTheDwellSinceTheLastOne()
-{
+void aStepChangeWaitsForTheDwellSinceTheLastOne() {
     const auto runUntil = [](Link& link, unsigned step) {
         for (double waited = 0.0; link.rate() != step && waited < 6.0; waited += 0.01)
             link.run(0.01);
@@ -876,8 +876,7 @@ void aStepChangeWaitsForTheDwellSinceTheLastOne()
 /* A draw that finds no drawable shows nothing: with no later frame to ask
  * again, the link must try the same frame at its next ticks, and sleep only
  * when it is shown. */
-void aDrawThatFindsNoDrawableIsRetriedUntilTheFrameIsShown()
-{
+void aDrawThatFindsNoDrawableIsRetriedUntilTheFrameIsShown() {
     Link link;
     link.offer();
     link.failNextDraws(5);
@@ -892,8 +891,7 @@ void aDrawThatFindsNoDrawableIsRetriedUntilTheFrameIsShown()
 
 /* A drawable that never comes costs a bounded number of draws, and the link
  * sleeps after them: an idle link does not tick for ever. */
-void aDrawThatNeverFindsADrawableIsRetriedAtMostThirtyTimes()
-{
+void aDrawThatNeverFindsADrawableIsRetriedAtMostThirtyTimes() {
     Link link;
     link.offer();
     link.failNextDraws(1000);
@@ -919,8 +917,7 @@ void aDrawThatNeverFindsADrawableIsRetriedAtMostThirtyTimes()
  * first draw is the only one. A wait that is shorter ends the retries when
  * the waits add up to 0.9 s, so a frame costs under 0.9 s and one wait more,
  * and a draw that fails at once keeps its thirty retries. */
-void aDrawWhoseDrawableWaitRanOutTheTimeoutIsNotDrawnAgain()
-{
+void aDrawWhoseDrawableWaitRanOutTheTimeoutIsNotDrawnAgain() {
     /* Before: no limit on the wait. */
     PresentPacer::Parameters unlimited;
     unlimited.maximumDrawableWaitSeconds = 1e9;
@@ -979,8 +976,7 @@ void aDrawWhoseDrawableWaitRanOutTheTimeoutIsNotDrawnAgain()
 
 /* The waits of a frame are not renewed by a link made again: the scene went and
  * another activated, which asks for the frame once more, not for its wait. */
-void aLinkMadeAgainDoesNotRenewTheDrawableWait()
-{
+void aLinkMadeAgainDoesNotRenewTheDrawableWait() {
     Link link;
     link.setDrawableWait(1.0);
     link.offer();
@@ -1003,8 +999,7 @@ void aLinkMadeAgainDoesNotRenewTheDrawableWait()
  * The row drives the test's own model of the draw, so it checks the pacer's
  * side (the budget it hands out and the waits it records); that a draw asks
  * once is `metal_presentation.mm`'s, which no unit test runs. */
-void theWaitsOfAFrameAreBoundedWhateverEachRequestWaits()
-{
+void theWaitsOfAFrameAreBoundedWhateverEachRequestWaits() {
     Link link;
     link.setRequestWaits({0.375, 0.375, 0.95, 0.95});
     link.offer();
@@ -1041,8 +1036,7 @@ void theWaitsOfAFrameAreBoundedWhateverEachRequestWaits()
  * is not renewed by the flag. With requests that wait 0.99, 0.79 and 0.95 s the
  * frame cost 2.73 s in three draws; now one request, and the next tick asks
  * nothing. */
-void aFrameThatArrivesBetweenTheFlagAndTheClaimHasOneBudget()
-{
+void aFrameThatArrivesBetweenTheFlagAndTheClaimHasOneBudget() {
     Link link;
     link.setRequestWaits({0.99, 0.79, 0.95});
     link.offer();
@@ -1067,8 +1061,7 @@ void aFrameThatArrivesBetweenTheFlagAndTheClaimHasOneBudget()
  * drives the test's own model of the draw, so it checks the pacer's side (the
  * link sleeps and wakes right after a shown draw); that the draw does not
  * discard the drawable is `metal_presentation.mm`'s, which no unit test runs. */
-void aDrawableThatArrivesAfterALongWaitShowsTheFrame()
-{
+void aDrawableThatArrivesAfterALongWaitShowsTheFrame() {
     Link link;
     link.setRequestWaits({0.75, 0.96});
     link.offer();
@@ -1081,14 +1074,16 @@ void aDrawableThatArrivesAfterALongWaitShowsTheFrame()
 }
 
 /* The pacer's side: the budget is the frame's that was drawn. */
-void theDrawableBudgetBelongsToTheFrameThatWasDrawn()
-{
+void theDrawableBudgetBelongsToTheFrameThatWasDrawn() {
     PresentPacer pacer;
-    require(std::abs(pacer.drawableBudget().allowanceFor(5) - 0.9) < 1e-9, "a frame no draw tried has the whole budget");
+    require(std::abs(pacer.drawableBudget().allowanceFor(5) - 0.9) < 1e-9,
+        "a frame no draw tried has the whole budget");
     pacer.drew(true, 0.6, 5);
     require(pacer.drawableBudget().frame == 5);
-    require(std::abs(pacer.drawableBudget().allowanceFor(5) - 0.3) < 1e-9, "0.3 s of the frame's are left");
-    require(std::abs(pacer.drawableBudget().allowanceFor(6) - 0.9) < 1e-9, "another frame has the whole of its own");
+    require(std::abs(pacer.drawableBudget().allowanceFor(5) - 0.3) < 1e-9,
+        "0.3 s of the frame's are left");
+    require(std::abs(pacer.drawableBudget().allowanceFor(6) - 0.9) < 1e-9,
+        "another frame has the whole of its own");
     require(pacer.retryOwed());
     pacer.drew(true, 0.5, 5);
     require(pacer.drawableBudget().allowanceFor(5) == 0.0, "none is left");
@@ -1100,13 +1095,13 @@ void theDrawableBudgetBelongsToTheFrameThatWasDrawn()
     require(std::abs(pacer.drawableBudget().allowanceFor(6) - 0.4) < 1e-9);
     pacer.drew(false, 0.0, 6);
     require(pacer.drawableBudget().frame == 0 && !pacer.retryOwed());
-    require(std::abs(pacer.drawableBudget().allowanceFor(6) - 0.9) < 1e-9, "a shown frame owes nothing");
+    require(std::abs(pacer.drawableBudget().allowanceFor(6) - 0.9) < 1e-9,
+        "a shown frame owes nothing");
 }
 
 /* The pacer's side of it, with no link: a retry is a present that no frame
  * asked for, a shown draw ends the debt, and a frame renews it. */
-void aRetryIsAPresentNoFrameAskedFor()
-{
+void aRetryIsAPresentNoFrameAskedFor() {
     PresentPacer pacer;
     (void)pacer.wake(0.0, 0, 120.0);
     require(pacer.tick(0.0083, 1, true, 120.0).present);
@@ -1130,8 +1125,7 @@ void aRetryIsAPresentNoFrameAskedFor()
 /* A link made again while the newest frame is owed another draw (its scene
  * disconnected and another activated before the next tick) goes on with that
  * frame: the debt is the display's, not the link's. */
-void aLinkMadeAgainWhileAFrameIsOwedStillShowsIt()
-{
+void aLinkMadeAgainWhileAFrameIsOwedStillShowsIt() {
     Link link;
     link.offer();
     link.failNextDraws(1);
@@ -1149,8 +1143,7 @@ void aLinkMadeAgainWhileAFrameIsOwedStillShowsIt()
 
 /* The limit that is left goes with it: a link made again and again with no
  * new frame never owes more than the frame's own draws. */
-void aLinkMadeAgainAndAgainDoesNotRenewTheRetries()
-{
+void aLinkMadeAgainAndAgainDoesNotRenewTheRetries() {
     Link link;
     link.offer();
     link.failNextDraws(1000);
@@ -1174,8 +1167,7 @@ void aLinkMadeAgainAndAgainDoesNotRenewTheRetries()
 
 /* The display with no link retries after a delay it arranges: one delay at a
  * time, whatever frames arrive, and none when nothing is owed. */
-void theDelayedRetryOfADisplayWithNoLinkIsOneAtATime()
-{
+void theDelayedRetryOfADisplayWithNoLinkIsOneAtATime() {
     PresentPacer pacer;
     require(!pacer.arrangeRetry(), "nothing owed, nothing arranged");
     pacer.drew(true, 0.0, 1);
@@ -1210,8 +1202,7 @@ void theDelayedRetryOfADisplayWithNoLinkIsOneAtATime()
     require(spent.retryOwed(), "a frame that is drawn has its own");
 }
 
-void theLinkSleepsWhenNoFrameHasWaitedForTheIdleTime()
-{
+void theLinkSleepsWhenNoFrameHasWaitedForTheIdleTime() {
     Link link;
     link.setGuestRate(60.0);
     link.run(1.0);
@@ -1233,8 +1224,7 @@ void theLinkSleepsWhenNoFrameHasWaitedForTheIdleTime()
     require(after.sleep && !after.present, "100.1 ms after the present");
 }
 
-void aFrameThatArrivesBeforeTheIdleTimeKeepsTheLinkAwake()
-{
+void aFrameThatArrivesBeforeTheIdleTimeKeepsTheLinkAwake() {
     Link link;
     /* One frame every 90 ms: the link never sleeps, though only one tick in
      * many has a frame. */
@@ -1254,8 +1244,7 @@ void aFrameThatArrivesBeforeTheIdleTimeKeepsTheLinkAwake()
     require(sparse.longestWait() < 0.0105);
 }
 
-void aTickPresentsOnlyWhenAFrameWaits()
-{
+void aTickPresentsOnlyWhenAFrameWaits() {
     PresentPacer pacer;
     (void)pacer.wake(0.0, 0, 120.0);
     const auto empty = pacer.tick(0.0083, 0, false, 120.0);
@@ -1264,8 +1253,7 @@ void aTickPresentsOnlyWhenAFrameWaits()
     require(waiting.present && !waiting.sleep);
 }
 
-void theCeilingCapsTheLinkAndItRisesAgainWhenTheCeilingRises()
-{
+void theCeilingCapsTheLinkAndItRisesAgainWhenTheCeilingRises() {
     Link link;
     link.setGuestRate(120.0);
     link.run(1.0);
@@ -1281,15 +1269,14 @@ void theCeilingCapsTheLinkAndItRisesAgainWhenTheCeilingRises()
     link.run(0.4);
     require(link.rate() == 120, "rose when the cap lifted");
     /* A link that wakes under a cap asks for the cap. */
-    Link capped {60.0};
+    Link capped{60.0};
     capped.setGuestRate(120.0);
     capped.run(1.0);
     require(capped.requests().front() == normal);
     require(capped.rate() == 60);
 }
 
-void aWakeForgetsTheEvidenceOfTheLastBurst()
-{
+void aWakeForgetsTheEvidenceOfTheLastBurst() {
     Link link;
     link.setGuestRate(45.0);
     link.run(1.5);
@@ -1319,8 +1306,7 @@ struct StepChange {
 };
 
 std::vector<StepChange> stepChangesOf(
-    const std::vector<double>& frames, double seconds, double vsyncsPerTick = 0.0)
-{
+    const std::vector<double>& frames, double seconds, double vsyncsPerTick = 0.0) {
     constexpr double vsync = 1.0 / 120.0;
     std::vector<StepChange> changes;
     PresentPacer pacer;
@@ -1377,8 +1363,7 @@ std::vector<StepChange> stepChangesOf(
 
 /* When the step first became `to` after `after`, or nothing. */
 std::optional<double> firstChangeTo(
-    const std::vector<StepChange>& changes, unsigned to, double after)
-{
+    const std::vector<StepChange>& changes, unsigned to, double after) {
     for (const StepChange& change : changes)
         if (change.at > after && change.to == to)
             return change.at;
@@ -1387,8 +1372,7 @@ std::optional<double> firstChangeTo(
 
 /* A guest of 30 frames a second, which leaves the link on the 60 step, and the
  * time that step was reached. */
-std::vector<double> slowLead(double seconds)
-{
+std::vector<double> slowLead(double seconds) {
     std::vector<double> frames;
     for (int i = 1; i / 30.0 < seconds; ++i)
         frames.push_back(i / 30.0);
@@ -1398,14 +1382,13 @@ std::vector<double> slowLead(double seconds)
 /* The link is already awake and settled on its 60 step when a slow scene
  * gives way to sustained fast motion. The full second of earlier frames
  * would delay a 30 to 90 transition by over half a second. */
-void aFastRunAfterASlowSceneRisesBeforeTheOldFramesLeaveTheWindow()
-{
+void aFastRunAfterASlowSceneRisesBeforeTheOldFramesLeaveTheWindow() {
     for (const double slow : {30.0, 45.0}) {
         for (const double fast : {90.0, 120.0}) {
             for (unsigned phase = 0; phase < 12; ++phase) {
-                const auto frames = jitteredArrivals(
-                    [&](double time) { return time < 5.0 ? slow : fast; },
-                    9.0, 0.002, phase * 0.00137, 11U + phase);
+                const auto frames =
+                    jitteredArrivals([&](double time) { return time < 5.0 ? slow : fast; }, 9.0,
+                        0.002, phase * 0.00137, 11U + phase);
                 const auto changes = stepChangesOf(frames, 9.0);
                 const auto rose = firstChangeTo(changes, 120, 5.0);
                 require(rose && *rose <= 5.25, "a sustained fast run took over a quarter second");
@@ -1417,8 +1400,7 @@ void aFastRunAfterASlowSceneRisesBeforeTheOldFramesLeaveTheWindow()
 
 /* A pair of catch-up ticks, even with enough raw frames to cover another
  * second, is no reason to take the 120 step. */
-void aSlowSceneWithTwoCatchUpTicksKeepsTheSixtyStep()
-{
+void aSlowSceneWithTwoCatchUpTicksKeepsTheSixtyStep() {
     for (const double rate : {30.0, 45.0, 60.0}) {
         std::vector<double> frames;
         for (int i = 0; i < 10 * rate; ++i)
@@ -1434,8 +1416,7 @@ void aSlowSceneWithTwoCatchUpTicksKeepsTheSixtyStep()
 
 /* The guest sustains 60 a second in bursts of 120 and 30. The boundaries
  * of the long window can still make its count a frame or two short. */
-void aSixtyHertzGuestWithAnUnevenCadenceDoesNotRiseEarly()
-{
+void aSixtyHertzGuestWithAnUnevenCadenceDoesNotRiseEarly() {
     for (const double period : {0.5, 1.0}) {
         std::vector<double> frames;
         for (double start = 0; start < 12.0; start += period) {
@@ -1452,8 +1433,7 @@ void aSixtyHertzGuestWithAnUnevenCadenceDoesNotRiseEarly()
 
 /* The first run looks like a speed-up. Never keep repeating an early rise
  * when the full window says that the stream is still slow. */
-void anUnconfirmedFastRunCannotMakeTheLinkOscillate()
-{
+void anUnconfirmedFastRunCannotMakeTheLinkOscillate() {
     auto frames = slowLead(5.0);
     for (int second = 5; second < 20; ++second) {
         for (int i = 0; i < 24; ++i)
@@ -1462,13 +1442,12 @@ void anUnconfirmedFastRunCannotMakeTheLinkOscillate()
             frames.push_back(second + 0.2 + i / 30.0);
     }
     const auto changes = stepChangesOf(frames, 20.0);
-    require(changes.size() == 3 && changes[0].to == 60 &&
-            changes[1].to == 120 && changes[2].to == 60,
+    require(
+        changes.size() == 3 && changes[0].to == 60 && changes[1].to == 120 && changes[2].to == 60,
         "a repeating brief acceleration made the rate oscillate");
 }
 
-void anEarlyRiseRespectsTheCeilingAndRenewsAfterAWakeOrAConfirmedRun()
-{
+void anEarlyRiseRespectsTheCeilingAndRenewsAfterAWakeOrAConfirmedRun() {
     Link link;
     const auto slow = [&] {
         link.setGuestRate(30.0);
@@ -1505,8 +1484,7 @@ void anEarlyRiseRespectsTheCeilingAndRenewsAfterAWakeOrAConfirmedRun()
  * the others are evenly spaced: the frames of a guest that catches up in one
  * go once a second. */
 void addBoundaryBunchedFrames(
-    std::vector<double>& frames, double epoch, int seconds, int perSecond, int bunched)
-{
+    std::vector<double>& frames, double epoch, int seconds, int perSecond, int bunched) {
     for (int s = 0; s < seconds; ++s) {
         const double start = epoch + s;
         const int evenly = perSecond - bunched;
@@ -1528,8 +1506,7 @@ void addBoundaryBunchedFrames(
  * second offers it 61: neither takes the 120 step. The count that held them on
  * the 60 step for 4 to 7 s before the burst was over, and took the 120 step in
  * the end, counted every frame. */
-void aGuestWhoseExtraFramesBunchInOneTickStaysOnTheSixtyStep()
-{
+void aGuestWhoseExtraFramesBunchInOneTickStaysOnTheSixtyStep() {
     for (const int bunched : {3, 4, 6, 9, 12}) {
         for (const double phase : {0.0, 0.002, 0.004, 0.006}) {
             std::vector<double> frames = slowLead(3.0);
@@ -1537,15 +1514,15 @@ void aGuestWhoseExtraFramesBunchInOneTickStaysOnTheSixtyStep()
             const auto down = firstChangeTo(lead, 60, 0.0);
             require(down.has_value(), "the slow lead did not reach the 60 step");
             const double epoch = *down + phase;
-            frames.erase(std::remove_if(frames.begin(), frames.end(),
-                             [&](double at) { return at >= epoch; }),
+            frames.erase(std::remove_if(
+                             frames.begin(), frames.end(), [&](double at) { return at >= epoch; }),
                 frames.end());
             addBoundaryBunchedFrames(frames, epoch, 20, 63, bunched);
             const auto changes = stepChangesOf(frames, epoch + 20.0);
             const auto rose = firstChangeTo(changes, 120, epoch);
             if (rose)
-                std::fprintf(stderr, "bunched %d phase %.3f: the 120 step at %.3f s\n",
-                    bunched, phase, *rose - epoch);
+                std::fprintf(stderr, "bunched %d phase %.3f: the 120 step at %.3f s\n", bunched,
+                    phase, *rose - epoch);
             require(!rose.has_value(), "a burst of frames in one tick took the 120 step");
         }
     }
@@ -1554,8 +1531,8 @@ void aGuestWhoseExtraFramesBunchInOneTickStaysOnTheSixtyStep()
     const auto down = firstChangeTo(stepChangesOf(frames, 3.0), 60, 0.0);
     require(down.has_value());
     const double epoch = *down + 0.002;
-    frames.erase(std::remove_if(frames.begin(), frames.end(),
-                     [&](double at) { return at >= epoch; }),
+    frames.erase(
+        std::remove_if(frames.begin(), frames.end(), [&](double at) { return at >= epoch; }),
         frames.end());
     addBoundaryBunchedFrames(frames, epoch, 20, 80, 20);
     require(!firstChangeTo(stepChangesOf(frames, epoch + 20.0), 120, epoch).has_value(),
@@ -1565,16 +1542,15 @@ void aGuestWhoseExtraFramesBunchInOneTickStaysOnTheSixtyStep()
 /* Frames spread over ticks are followed as before: a guest of 63, 64 or 66
  * frames a second evenly spaced takes the 120 step as soon as the dwell since
  * the fall has passed, as its second of frames has been counted by then. */
-void aGuestWhoseFramesAreSpreadOverTicksRisesAtTheDwell()
-{
+void aGuestWhoseFramesAreSpreadOverTicksRisesAtTheDwell() {
     for (const int perSecond : {63, 64, 66}) {
         for (const double phase : {0.0, 0.003, 0.006}) {
             std::vector<double> frames = slowLead(3.0);
             const auto down = firstChangeTo(stepChangesOf(frames, 3.0), 60, 0.0);
             require(down.has_value());
             const double epoch = *down + phase;
-            frames.erase(std::remove_if(frames.begin(), frames.end(),
-                             [&](double at) { return at >= epoch; }),
+            frames.erase(std::remove_if(
+                             frames.begin(), frames.end(), [&](double at) { return at >= epoch; }),
                 frames.end());
             for (int s = 0; s < 8; ++s)
                 for (int j = 0; j < perSecond; ++j)
@@ -1583,8 +1559,8 @@ void aGuestWhoseFramesAreSpreadOverTicksRisesAtTheDwell()
             const auto rose = firstChangeTo(stepChangesOf(frames, epoch + 8.0), 120, epoch);
             require(rose.has_value(), "an evenly spaced guest above 62.5 did not rise");
             if (*rose - epoch > 2.1)
-                std::fprintf(stderr, "%d a second, phase %.3f: the 120 step at %.3f s\n",
-                    perSecond, phase, *rose - epoch);
+                std::fprintf(stderr, "%d a second, phase %.3f: the 120 step at %.3f s\n", perSecond,
+                    phase, *rose - epoch);
             require(*rose - epoch <= 2.1, "the rise took longer than the dwell");
         }
     }
@@ -1595,8 +1571,7 @@ void aGuestWhoseFramesAreSpreadOverTicksRisesAtTheDwell()
  * the dwell and the window, as an evenly spaced one is: a burst is two frames
  * at most to the count, and the rest of the guest's frames are far over the
  * threshold. */
-void aGuestThatSpeedsUpWithBunchedFramesIsFollowedWithinTheDwellAndTheWindow()
-{
+void aGuestThatSpeedsUpWithBunchedFramesIsFollowedWithinTheDwellAndTheWindow() {
     for (const int perSecond : {90, 120}) {
         for (const int bunched : {3, 6, 12}) {
             for (const double phase : {0.0, 0.003, 0.006}) {
@@ -1612,8 +1587,8 @@ void aGuestThatSpeedsUpWithBunchedFramesIsFollowedWithinTheDwellAndTheWindow()
                 require(rose.has_value(), "a guest of 90 or more with a burst did not rise");
                 if (*rose - epoch > 2.1)
                     std::fprintf(stderr,
-                        "%d a second, %d bunched, phase %.3f: the 120 step at %.3f s\n",
-                        perSecond, bunched, phase, *rose - epoch);
+                        "%d a second, %d bunched, phase %.3f: the 120 step at %.3f s\n", perSecond,
+                        bunched, phase, *rose - epoch);
                 require(*rose - epoch <= 2.1, "the rise took longer than the dwell");
             }
         }
@@ -1629,8 +1604,7 @@ void aGuestThatSpeedsUpWithBunchedFramesIsFollowedWithinTheDwellAndTheWindow()
  * that ticks 5.3, 6.3 or 8.3 vsyncs apart counts 6, 7 or 9 a lump, 68, 67 or 65
  * a second, and a count rounded down from the half or the whole counts 5, 6 or
  * 8 a lump, 57 or 58, and does not rise or falls. */
-void aSlowLinkCountsTheFramesOfTheTimeEachTickHolds()
-{
+void aSlowLinkCountsTheFramesOfTheTimeEachTickHolds() {
     /* A guest evenly spaced at 90 or 120 frames a second: the 120 step from a
      * wake, and from the 60 step within the dwell and the window. */
     for (const double vsyncs : {4.0, 6.0}) {
@@ -1644,16 +1618,16 @@ void aSlowLinkCountsTheFramesOfTheTimeEachTickHolds()
             const auto down = firstChangeTo(stepChangesOf(frames, 3.0, vsyncs), 60, 0.0);
             require(down.has_value(), "the slow lead did not reach the 60 step");
             const double epoch = *down + 0.002;
-            frames.erase(std::remove_if(frames.begin(), frames.end(),
-                             [&](double at) { return at >= epoch; }),
+            frames.erase(std::remove_if(
+                             frames.begin(), frames.end(), [&](double at) { return at >= epoch; }),
                 frames.end());
             for (int i = 0; epoch + i / perSecond < epoch + 8.0; ++i)
                 frames.push_back(epoch + i / perSecond);
             const auto rose = firstChangeTo(stepChangesOf(frames, epoch + 8.0, vsyncs), 120, epoch);
             require(rose.has_value(), "a guest of 90 or 120 on a slow link did not rise");
             if (*rose - epoch > 2.2)
-                std::fprintf(stderr, "%.0f vsyncs, %.0f a second: the 120 step at %.3f s\n",
-                    vsyncs, perSecond, *rose - epoch);
+                std::fprintf(stderr, "%.0f vsyncs, %.0f a second: the 120 step at %.3f s\n", vsyncs,
+                    perSecond, *rose - epoch);
             require(*rose - epoch <= 2.2, "the rise on a slow link took longer than the dwell");
         }
     }
@@ -1670,8 +1644,8 @@ void aSlowLinkCountsTheFramesOfTheTimeEachTickHolds()
         const auto down = firstChangeTo(stepChangesOf(frames, 3.0, vsyncs), 60, 0.0);
         require(down.has_value(), "the slow lead did not reach the 60 step");
         const double epoch = *down;
-        frames.erase(std::remove_if(frames.begin(), frames.end(),
-                         [&](double at) { return at >= epoch; }),
+        frames.erase(
+            std::remove_if(frames.begin(), frames.end(), [&](double at) { return at >= epoch; }),
             frames.end());
         for (int i = 0; epoch + (2 * i + 0.5) * tick < epoch + 8.0; ++i)
             for (int j = 0; j < 10; ++j)
@@ -1679,8 +1653,8 @@ void aSlowLinkCountsTheFramesOfTheTimeEachTickHolds()
         const auto rose = firstChangeTo(stepChangesOf(frames, epoch + 8.0, vsyncs), 120, epoch);
         require(rose.has_value(), "a lumpy guest on a slow link did not rise");
         if (*rose - epoch > 2.5)
-            std::fprintf(stderr, "%.1f vsyncs, lumps: the 120 step at %.3f s\n", vsyncs,
-                *rose - epoch);
+            std::fprintf(
+                stderr, "%.1f vsyncs, lumps: the 120 step at %.3f s\n", vsyncs, *rose - epoch);
         require(*rose - epoch <= 2.5, "the rise of a lumpy guest on a slow link took too long");
     }
 }
@@ -1690,8 +1664,7 @@ void aSlowLinkCountsTheFramesOfTheTimeEachTickHolds()
  * every tick length the display can have: the count that held it on the 120
  * step for five seconds counted the frames of the bunch as frames of the
  * display, which only two of the three per tick are. */
-void aGuestThatFallsToSixtyWithBunchedFramesIsFollowedWithinTheDwellAndTheWindow()
-{
+void aGuestThatFallsToSixtyWithBunchedFramesIsFollowedWithinTheDwellAndTheWindow() {
     for (const double highTick : {1.0 / 120.00001, 1.0 / 120.0, 1.0 / 119.88, 1.0 / 119.98}) {
         for (const double phase : {0.002, 0.004, 0.006}) {
             PresentPacer pacer;
@@ -1737,8 +1710,8 @@ void aGuestThatFallsToSixtyWithBunchedFramesIsFollowedWithinTheDwellAndTheWindow
             require(epoch > 0.0, "the guest never reached the 120 step");
             require(low > 0.0, "the step never fell");
             if (low - epoch > 2.1)
-                std::fprintf(stderr, "tick %.9f phase %.3f: the 60 step after %.3f s\n",
-                    highTick, phase, low - epoch);
+                std::fprintf(stderr, "tick %.9f phase %.3f: the 60 step after %.3f s\n", highTick,
+                    phase, low - epoch);
             require(low - epoch <= 2.1, "the fall took longer than the dwell and a window");
         }
     }
@@ -1750,8 +1723,7 @@ void aGuestThatFallsToSixtyWithBunchedFramesIsFollowedWithinTheDwellAndTheWindow
  * 60 step is not below the fall's measure at the 120 step. A count that took
  * one of a burst at the 120 step's ticks and two at the 60 step's changed the
  * step every four seconds. */
-void aGuestWhoseBurstsComeThirtyOneOrMoreTimesASecondKeepsTheHighStep()
-{
+void aGuestWhoseBurstsComeThirtyOneOrMoreTimesASecondKeepsTheHighStep() {
     for (const int burst : {2, 3, 4, 6}) {
         for (const double perSecond : {31.5, 35.0, 40.0, 45.0, 50.0, 55.0, 60.0}) {
             std::vector<double> frames;
@@ -1771,8 +1743,7 @@ void aGuestWhoseBurstsComeThirtyOneOrMoreTimesASecondKeepsTheHighStep()
 
 } // namespace
 
-int main(int argc, char** argv)
-{
+int main(int argc, char** argv) {
     /* With a row's name as the argument, that row alone. */
     struct Row {
         const char* name;
@@ -1809,16 +1780,14 @@ int main(int argc, char** argv)
             aSteadyGuestOfFiftyNineToSixtyThreeWithIntervalJitterChangesTheStepAtMostOnce},
         {"aSteadyGuestWithFourMillisecondsOfIntervalJitterNeverChangesTheStepTwiceInTheDwell",
             aSteadyGuestWithFourMillisecondsOfIntervalJitterNeverChangesTheStepTwiceInTheDwell},
-        {"aStepChangeWaitsForTheDwellSinceTheLastOne",
-            aStepChangeWaitsForTheDwellSinceTheLastOne},
+        {"aStepChangeWaitsForTheDwellSinceTheLastOne", aStepChangeWaitsForTheDwellSinceTheLastOne},
         {"aDrawThatFindsNoDrawableIsRetriedUntilTheFrameIsShown",
             aDrawThatFindsNoDrawableIsRetriedUntilTheFrameIsShown},
         {"aDrawThatNeverFindsADrawableIsRetriedAtMostThirtyTimes",
             aDrawThatNeverFindsADrawableIsRetriedAtMostThirtyTimes},
         {"aDrawWhoseDrawableWaitRanOutTheTimeoutIsNotDrawnAgain",
             aDrawWhoseDrawableWaitRanOutTheTimeoutIsNotDrawnAgain},
-        {"aLinkMadeAgainDoesNotRenewTheDrawableWait",
-            aLinkMadeAgainDoesNotRenewTheDrawableWait},
+        {"aLinkMadeAgainDoesNotRenewTheDrawableWait", aLinkMadeAgainDoesNotRenewTheDrawableWait},
         {"theWaitsOfAFrameAreBoundedWhateverEachRequestWaits",
             theWaitsOfAFrameAreBoundedWhateverEachRequestWaits},
         {"aFrameThatArrivesBetweenTheFlagAndTheClaimHasOneBudget",
@@ -1841,8 +1810,7 @@ int main(int argc, char** argv)
         {"aTickPresentsOnlyWhenAFrameWaits", aTickPresentsOnlyWhenAFrameWaits},
         {"theCeilingCapsTheLinkAndItRisesAgainWhenTheCeilingRises",
             theCeilingCapsTheLinkAndItRisesAgainWhenTheCeilingRises},
-        {"aWakeForgetsTheEvidenceOfTheLastBurst",
-            aWakeForgetsTheEvidenceOfTheLastBurst},
+        {"aWakeForgetsTheEvidenceOfTheLastBurst", aWakeForgetsTheEvidenceOfTheLastBurst},
         {"aFastRunAfterASlowSceneRisesBeforeTheOldFramesLeaveTheWindow",
             aFastRunAfterASlowSceneRisesBeforeTheOldFramesLeaveTheWindow},
         {"aSlowSceneWithTwoCatchUpTicksKeepsTheSixtyStep",

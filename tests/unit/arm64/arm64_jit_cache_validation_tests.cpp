@@ -35,1089 +35,1041 @@ using uml::memory::StaticGuestMemory;
 
 constexpr std::uint32_t system_call = 0xd400'0001U;
 
-static_assert(sizeof(arm64::CacheSet) ==
-              arm64::cache_ways * sizeof(arm64::CompiledBlock));
+static_assert(sizeof(arm64::CacheSet) == arm64::cache_ways * sizeof(arm64::CompiledBlock));
 
-[[nodiscard]] constexpr std::uint32_t
-move_immediate(unsigned destination, unsigned immediate) noexcept
-{
-	return 0xd280'0000U | ((immediate & 0xffffU) << 5U) |
-		(destination & 31U);
+[[nodiscard]] constexpr std::uint32_t move_immediate(
+    unsigned destination, unsigned immediate) noexcept {
+    return 0xd280'0000U | ((immediate & 0xffffU) << 5U) | (destination & 31U);
 }
 
 struct Run final {
-	::uml::cpu::EngineEvent event{};
-	std::size_t executed{};
+    ::uml::cpu::EngineEvent event{};
+    std::size_t executed{};
 };
 
-[[nodiscard]] Run run_once(JitExecutor &executor, StaticGuestMemory &memory,
-	unsigned long generation, arm64::CpuState &cpu)
-{
-	require(executor.begin_execution(generation, cpu.pc));
-	std::size_t executed = 0;
-	const auto event = executor.run_block(cpu, memory, generation, executed);
-	executor.end_execution();
-	return {event, executed};
+[[nodiscard]] Run run_once(JitExecutor& executor, StaticGuestMemory& memory,
+    unsigned long generation, arm64::CpuState& cpu) {
+    require(executor.begin_execution(generation, cpu.pc));
+    std::size_t executed = 0;
+    const auto event = executor.run_block(cpu, memory, generation, executed);
+    executor.end_execution();
+    return {event, executed};
 }
 
-void write_mapped32(unsigned long generation, std::uint64_t address,
-	std::uint32_t value)
-{
-	void *destination = nullptr;
-	require(darwin_uml_static_vm_translate(
-		generation, address, DARWIN_UML_STATIC_WRITE, &destination) ==
-		DARWIN_UML_STATIC_TRANSLATED);
-	std::memcpy(destination, &value, sizeof(value));
+void write_mapped32(unsigned long generation, std::uint64_t address, std::uint32_t value) {
+    void* destination = nullptr;
+    require(darwin_uml_static_vm_translate(generation, address, DARWIN_UML_STATIC_WRITE,
+                &destination) == DARWIN_UML_STATIC_TRANSLATED);
+    std::memcpy(destination, &value, sizeof(value));
 }
 
-void unrelated_page_change_reuses_exact_block()
-{
-	constexpr unsigned long generation = 8101;
-	constexpr std::uint64_t base = 0x90'0000;
-	constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
-	JitBacking backing{2};
-	backing.put32(0, move_immediate(0, 1));
-	backing.put32(4, system_call);
-	JitMapping mapping{generation, base, backing, 2};
-	JitExecutor executor{::uml::cpu::EngineConfiguration{}};
-	StaticGuestMemory memory;
-	arm64::CpuState cpu{};
+void unrelated_page_change_reuses_exact_block() {
+    constexpr unsigned long generation = 8101;
+    constexpr std::uint64_t base = 0x90'0000;
+    constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
+    JitBacking backing{2};
+    backing.put32(0, move_immediate(0, 1));
+    backing.put32(4, system_call);
+    JitMapping mapping{generation, base, backing, 2};
+    JitExecutor executor{::uml::cpu::EngineConfiguration{}};
+    StaticGuestMemory memory;
+    arm64::CpuState cpu{};
 
-	cpu.pc = base;
-	auto run = run_once(executor, memory, generation, cpu);
-	require(run.event == ::uml::cpu::EngineEvent::system_call);
-	require(run.executed == 2);
-	require(cpu.registers[0] == 1);
-	auto diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.translations == 1);
+    cpu.pc = base;
+    auto run = run_once(executor, memory, generation, cpu);
+    require(run.event == ::uml::cpu::EngineEvent::system_call);
+    require(run.executed == 2);
+    require(cpu.registers[0] == 1);
+    auto diagnostics = executor.cache_validation_diagnostics();
+    require(diagnostics.translations == 1);
 
-	darwin_uml_static_vm_invalidate_code(base + page);
-	cpu.pc = base;
-	cpu.registers[0] = 0;
-	run = run_once(executor, memory, generation, cpu);
-	require(run.event == ::uml::cpu::EngineEvent::system_call);
-	require(run.executed == 2);
-	require(cpu.registers[0] == 1);
-	diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.translations == 1);
-	require(diagnostics.validation_attempts == 1);
-	require(diagnostics.validation_hits == 1);
-	require(diagnostics.validation_mismatches == 0);
-	require(diagnostics.validation_faults == 0);
+    darwin_uml_static_vm_invalidate_code(base + page);
+    cpu.pc = base;
+    cpu.registers[0] = 0;
+    run = run_once(executor, memory, generation, cpu);
+    require(run.event == ::uml::cpu::EngineEvent::system_call);
+    require(run.executed == 2);
+    require(cpu.registers[0] == 1);
+    diagnostics = executor.cache_validation_diagnostics();
+    require(diagnostics.translations == 1);
+    require(diagnostics.validation_attempts == 1);
+    require(diagnostics.validation_hits == 1);
+    require(diagnostics.validation_mismatches == 0);
+    require(diagnostics.validation_faults == 0);
 }
 
-void in_block_change_rejects_saved_words()
-{
-	constexpr unsigned long generation = 8102;
-	constexpr std::uint64_t base = 0x91'0000;
-	JitBacking backing{1};
-	backing.put32(0, move_immediate(0, 1));
-	backing.put32(4, system_call);
-	JitMapping mapping{generation, base, backing, 1};
-	JitExecutor executor{::uml::cpu::EngineConfiguration{}};
-	StaticGuestMemory memory;
-	arm64::CpuState cpu{};
+void in_block_change_rejects_saved_words() {
+    constexpr unsigned long generation = 8102;
+    constexpr std::uint64_t base = 0x91'0000;
+    JitBacking backing{1};
+    backing.put32(0, move_immediate(0, 1));
+    backing.put32(4, system_call);
+    JitMapping mapping{generation, base, backing, 1};
+    JitExecutor executor{::uml::cpu::EngineConfiguration{}};
+    StaticGuestMemory memory;
+    arm64::CpuState cpu{};
 
-	cpu.pc = base;
-	require(run_once(executor, memory, generation, cpu).event ==
-		::uml::cpu::EngineEvent::system_call);
-	write_mapped32(generation, base, move_immediate(0, 2));
-	darwin_uml_static_vm_invalidate_code(base);
+    cpu.pc = base;
+    require(
+        run_once(executor, memory, generation, cpu).event == ::uml::cpu::EngineEvent::system_call);
+    write_mapped32(generation, base, move_immediate(0, 2));
+    darwin_uml_static_vm_invalidate_code(base);
 
-	cpu.pc = base;
-	cpu.registers[0] = 0;
-	const auto run = run_once(executor, memory, generation, cpu);
-	require(run.event == ::uml::cpu::EngineEvent::system_call);
-	require(cpu.registers[0] == 2);
-	const auto diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.translations == 2);
-	require(diagnostics.validation_attempts == 1);
-	require(diagnostics.validation_hits == 0);
-	require(diagnostics.validation_mismatches == 1);
+    cpu.pc = base;
+    cpu.registers[0] = 0;
+    const auto run = run_once(executor, memory, generation, cpu);
+    require(run.event == ::uml::cpu::EngineEvent::system_call);
+    require(cpu.registers[0] == 2);
+    const auto diagnostics = executor.cache_validation_diagnostics();
+    require(diagnostics.translations == 2);
+    require(diagnostics.validation_attempts == 1);
+    require(diagnostics.validation_hits == 0);
+    require(diagnostics.validation_mismatches == 1);
 }
 
-void executable_permission_change_rejects_saved_block()
-{
-	constexpr unsigned long generation = 8103;
-	constexpr std::uint64_t base = 0x92'0000;
-	constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
-	JitBacking backing{1};
-	backing.put32(0, move_immediate(0, 3));
-	backing.put32(4, system_call);
-	JitMapping mapping{generation, base, backing, 1};
-	JitExecutor executor{::uml::cpu::EngineConfiguration{},
-		JitExecutorDiagnosticsOptions{.saved_word_capacity = 2}};
-	StaticGuestMemory memory;
-	arm64::CpuState cpu{};
+void executable_permission_change_rejects_saved_block() {
+    constexpr unsigned long generation = 8103;
+    constexpr std::uint64_t base = 0x92'0000;
+    constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
+    JitBacking backing{1};
+    backing.put32(0, move_immediate(0, 3));
+    backing.put32(4, system_call);
+    JitMapping mapping{generation, base, backing, 1};
+    JitExecutor executor{
+        ::uml::cpu::EngineConfiguration{}, JitExecutorDiagnosticsOptions{.saved_word_capacity = 2}};
+    StaticGuestMemory memory;
+    arm64::CpuState cpu{};
 
-	cpu.pc = base;
-	require(run_once(executor, memory, generation, cpu).event ==
-		::uml::cpu::EngineEvent::system_call);
-	require(darwin_uml_static_vm_protect(
-		reinterpret_cast<void *>(base), page,
-		PROT_READ | PROT_WRITE) == 0);
+    cpu.pc = base;
+    require(
+        run_once(executor, memory, generation, cpu).event == ::uml::cpu::EngineEvent::system_call);
+    require(darwin_uml_static_vm_protect(
+                reinterpret_cast<void*>(base), page, PROT_READ | PROT_WRITE) == 0);
 
-	cpu.pc = base;
-	auto run = run_once(executor, memory, generation, cpu);
-	require(run.event == ::uml::cpu::EngineEvent::memory_fault);
-	auto diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.translations == 1);
-	require(diagnostics.validation_attempts == 1);
-	require(diagnostics.validation_faults == 1);
-	require(diagnostics.validation_hits == 0);
+    cpu.pc = base;
+    auto run = run_once(executor, memory, generation, cpu);
+    require(run.event == ::uml::cpu::EngineEvent::memory_fault);
+    auto diagnostics = executor.cache_validation_diagnostics();
+    require(diagnostics.translations == 1);
+    require(diagnostics.validation_attempts == 1);
+    require(diagnostics.validation_faults == 1);
+    require(diagnostics.validation_hits == 0);
 
-	require(darwin_uml_static_vm_protect(
-		reinterpret_cast<void *>(base), page,
-		PROT_READ | PROT_WRITE | PROT_EXEC) == 0);
-	cpu.pc = base;
-	run = run_once(executor, memory, generation, cpu);
-	require(run.event == ::uml::cpu::EngineEvent::system_call);
-	diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.translations == 2);
-	require(diagnostics.validation_hits == 0);
-	require(diagnostics.saved_word_shortfalls == 0);
+    require(darwin_uml_static_vm_protect(
+                reinterpret_cast<void*>(base), page, PROT_READ | PROT_WRITE | PROT_EXEC) == 0);
+    cpu.pc = base;
+    run = run_once(executor, memory, generation, cpu);
+    require(run.event == ::uml::cpu::EngineEvent::system_call);
+    diagnostics = executor.cache_validation_diagnostics();
+    require(diagnostics.translations == 2);
+    require(diagnostics.validation_hits == 0);
+    require(diagnostics.saved_word_shortfalls == 0);
 }
 
-void remapped_code_is_refetched_from_the_current_mapping()
-{
-	constexpr unsigned long generation = 8111;
-	constexpr std::uint64_t base = 0x93'0000;
-	JitBacking original{1};
-	JitBacking replacement{1};
-	original.put32(0, move_immediate(0, 3));
-	original.put32(4, system_call);
-	replacement.put32(0, move_immediate(0, 6));
-	replacement.put32(4, system_call);
-	JitMapping mapping{generation, base, original, 1};
-	JitExecutor executor{::uml::cpu::EngineConfiguration{}};
-	StaticGuestMemory memory;
-	arm64::CpuState cpu{};
+void remapped_code_is_refetched_from_the_current_mapping() {
+    constexpr unsigned long generation = 8111;
+    constexpr std::uint64_t base = 0x93'0000;
+    JitBacking original{1};
+    JitBacking replacement{1};
+    original.put32(0, move_immediate(0, 3));
+    original.put32(4, system_call);
+    replacement.put32(0, move_immediate(0, 6));
+    replacement.put32(4, system_call);
+    JitMapping mapping{generation, base, original, 1};
+    JitExecutor executor{::uml::cpu::EngineConfiguration{}};
+    StaticGuestMemory memory;
+    arm64::CpuState cpu{};
 
-	cpu.pc = base;
-	require(run_once(executor, memory, generation, cpu).event ==
-		::uml::cpu::EngineEvent::system_call);
-	require(cpu.registers[0] == 3);
-	mapping.replace_page(base, replacement);
+    cpu.pc = base;
+    require(
+        run_once(executor, memory, generation, cpu).event == ::uml::cpu::EngineEvent::system_call);
+    require(cpu.registers[0] == 3);
+    mapping.replace_page(base, replacement);
 
-	cpu.pc = base;
-	cpu.registers[0] = 0;
-	const auto run = run_once(executor, memory, generation, cpu);
-	require(run.event == ::uml::cpu::EngineEvent::system_call);
-	require(cpu.registers[0] == 6);
-	const auto diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.translations == 2);
-	require(diagnostics.validation_attempts == 1);
-	require(diagnostics.validation_mismatches == 1);
-	require(diagnostics.validation_hits == 0);
+    cpu.pc = base;
+    cpu.registers[0] = 0;
+    const auto run = run_once(executor, memory, generation, cpu);
+    require(run.event == ::uml::cpu::EngineEvent::system_call);
+    require(cpu.registers[0] == 6);
+    const auto diagnostics = executor.cache_validation_diagnostics();
+    require(diagnostics.translations == 2);
+    require(diagnostics.validation_attempts == 1);
+    require(diagnostics.validation_mismatches == 1);
+    require(diagnostics.validation_hits == 0);
 }
 
-void cross_page_block_is_validated_completely()
-{
-	constexpr unsigned long generation = 8104;
-	constexpr std::uint64_t base = 0x94'0000;
-	constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
-	const auto start = base + page - sizeof(std::uint32_t);
-	JitBacking backing{3};
-	backing.put32(page - sizeof(std::uint32_t), move_immediate(0, 4));
-	backing.put32(page, system_call);
-	JitMapping mapping{generation, base, backing, 3};
-	JitExecutor executor{::uml::cpu::EngineConfiguration{}};
-	StaticGuestMemory memory;
-	arm64::CpuState cpu{};
+void cross_page_block_is_validated_completely() {
+    constexpr unsigned long generation = 8104;
+    constexpr std::uint64_t base = 0x94'0000;
+    constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
+    const auto start = base + page - sizeof(std::uint32_t);
+    JitBacking backing{3};
+    backing.put32(page - sizeof(std::uint32_t), move_immediate(0, 4));
+    backing.put32(page, system_call);
+    JitMapping mapping{generation, base, backing, 3};
+    JitExecutor executor{::uml::cpu::EngineConfiguration{}};
+    StaticGuestMemory memory;
+    arm64::CpuState cpu{};
 
-	cpu.pc = start;
-	auto run = run_once(executor, memory, generation, cpu);
-	require(run.event == ::uml::cpu::EngineEvent::system_call);
-	require(run.executed == 2);
-	require(cpu.registers[0] == 4);
+    cpu.pc = start;
+    auto run = run_once(executor, memory, generation, cpu);
+    require(run.event == ::uml::cpu::EngineEvent::system_call);
+    require(run.executed == 2);
+    require(cpu.registers[0] == 4);
 
-	darwin_uml_static_vm_invalidate_code(base + 2 * page);
-	cpu.pc = start;
-	cpu.registers[0] = 0;
-	run = run_once(executor, memory, generation, cpu);
-	require(run.event == ::uml::cpu::EngineEvent::system_call);
-	require(run.executed == 2);
-	require(cpu.registers[0] == 4);
-	const auto diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.translations == 1);
-	require(diagnostics.validation_attempts == 1);
-	require(diagnostics.validation_hits == 1);
+    darwin_uml_static_vm_invalidate_code(base + 2 * page);
+    cpu.pc = start;
+    cpu.registers[0] = 0;
+    run = run_once(executor, memory, generation, cpu);
+    require(run.event == ::uml::cpu::EngineEvent::system_call);
+    require(run.executed == 2);
+    require(cpu.registers[0] == 4);
+    const auto diagnostics = executor.cache_validation_diagnostics();
+    require(diagnostics.translations == 1);
+    require(diagnostics.validation_attempts == 1);
+    require(diagnostics.validation_hits == 1);
 
-	/* The changed word is on the second executable page. */
-	write_mapped32(generation, base + page, move_immediate(0, 5));
-	write_mapped32(generation, base + page + 4U, system_call);
-	darwin_uml_static_vm_invalidate_code(base + page);
-	cpu.pc = start;
-	cpu.registers[0] = 0;
-	run = run_once(executor, memory, generation, cpu);
-	require(run.event == ::uml::cpu::EngineEvent::system_call);
-	require(run.executed == 3);
-	require(cpu.registers[0] == 5);
-	const auto changed = executor.cache_validation_diagnostics();
-	require(changed.translations == 2);
-	require(changed.validation_attempts == 2);
-	require(changed.validation_hits == 1);
-	require(changed.validation_mismatches == 1);
+    /* The changed word is on the second executable page. */
+    write_mapped32(generation, base + page, move_immediate(0, 5));
+    write_mapped32(generation, base + page + 4U, system_call);
+    darwin_uml_static_vm_invalidate_code(base + page);
+    cpu.pc = start;
+    cpu.registers[0] = 0;
+    run = run_once(executor, memory, generation, cpu);
+    require(run.event == ::uml::cpu::EngineEvent::system_call);
+    require(run.executed == 3);
+    require(cpu.registers[0] == 5);
+    const auto changed = executor.cache_validation_diagnostics();
+    require(changed.translations == 2);
+    require(changed.validation_attempts == 2);
+    require(changed.validation_hits == 1);
+    require(changed.validation_mismatches == 1);
 }
 
 /* The same three blocks in A32 or T32, which a record's extent and key address
  * are computed differently for: the units are words or halfwords. */
-void aarch32_change_retires_only_the_blocks_it_touches(bool thumb)
-{
-	const unsigned long generation = thumb ? 8113 : 8112;
-	constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
-	constexpr std::uint32_t base = 0x470'0000U;
-	constexpr auto first = base;
-	constexpr auto second = base + page;
-	constexpr auto third = base + 2 * page;
-	JitBacking backing{4};
-	const auto put16 = [&](std::uint32_t address, std::uint16_t value) {
-		backing.put(address - base, std::as_bytes(std::span{&value, 1}));
-	};
-	/* b.w to `target` from the halfword at `source`, offsets below 4 MiB. */
-	const auto thumb_branch = [&](std::uint32_t source, std::uint32_t target) {
-		const auto offset = target - (source + 4U);
-		put16(source, static_cast<std::uint16_t>(0xf000U | (offset >> 12U & 0x3ffU)));
-		put16(source + 2U, static_cast<std::uint16_t>(0xb800U | (offset >> 1U & 0x7ffU)));
-	};
-	const auto set_third = [&](unsigned immediate) {
-		if (thumb)
-			put16(third, static_cast<std::uint16_t>(0x3000U | immediate));
-		else
-			backing.put32(third - base, 0xe280'0000U | immediate);
-	};
-	if (thumb) {
-		thumb_branch(first, second);
-		put16(second, 0x3001); // adds r0, #1
-		thumb_branch(second + 2U, third);
-		put16(third + 2U, 0xdf00); // svc #0
-	} else {
-		backing.put32(0, 0xea00'0000U |
-			((second - (first + 8U)) / 4U & 0x00ff'ffffU));
-		backing.put32(page, 0xe280'0001U); // add r0, r0, #1
-		backing.put32(page + 4U, 0xea00'0000U |
-			((third - (second + 4U + 8U)) / 4U & 0x00ff'ffffU));
-		backing.put32(2 * page + 4U, 0xef00'0000U); // svc #0
-	}
-	set_third(2);
-	JitMapping mapping{generation, base, backing, 4};
-	JitExecutor executor{::uml::cpu::EngineConfiguration{},
-		JitExecutorDiagnosticsOptions{.saved_word_capacity = thumb ? 4U : 5U}};
-	StaticGuestMemory memory;
-	arm64::CpuState cpu{};
-	cpu.a32 = 1;
-	const auto call = [&] {
-		require(executor.begin_execution(generation, cpu.pc));
-		std::size_t executed = 0;
-		const auto event =
-			executor.run_a32_block(cpu, memory, generation, executed);
-		executor.end_execution();
-		return Run{event, executed};
-	};
-	const auto entry = [&](std::uint32_t address) {
-		return thumb ? arm64::aarch32::t32_key(address) :
-			       arm64::aarch32::a32_key(address);
-	};
-	const auto chain = [&] {
-		cpu.pc = entry(first);
-		cpu.registers[0] = 0;
-		return call();
-	};
-	const auto link_up = [&](unsigned expected) {
-		for (int attempt = 0; attempt < 8; ++attempt) {
-			const auto head = chain();
-			auto run = head;
-			while (run.event == ::uml::cpu::EngineEvent::continued)
-				run = call();
-			require(run.event == ::uml::cpu::EngineEvent::system_call);
-			if (head.event == ::uml::cpu::EngineEvent::system_call &&
-			    head.executed == 5) {
-				require(cpu.registers[0] == expected);
-				return;
-			}
-		}
-		require(false);
-	};
-	link_up(3);
-	const auto before = executor.cache_validation_diagnostics();
+void aarch32_change_retires_only_the_blocks_it_touches(bool thumb) {
+    const unsigned long generation = thumb ? 8113 : 8112;
+    constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
+    constexpr std::uint32_t base = 0x470'0000U;
+    constexpr auto first = base;
+    constexpr auto second = base + page;
+    constexpr auto third = base + 2 * page;
+    JitBacking backing{4};
+    const auto put16 = [&](std::uint32_t address, std::uint16_t value) {
+        backing.put(address - base, std::as_bytes(std::span{&value, 1}));
+    };
+    /* b.w to `target` from the halfword at `source`, offsets below 4 MiB. */
+    const auto thumb_branch = [&](std::uint32_t source, std::uint32_t target) {
+        const auto offset = target - (source + 4U);
+        put16(source, static_cast<std::uint16_t>(0xf000U | (offset >> 12U & 0x3ffU)));
+        put16(source + 2U, static_cast<std::uint16_t>(0xb800U | (offset >> 1U & 0x7ffU)));
+    };
+    const auto set_third = [&](unsigned immediate) {
+        if (thumb)
+            put16(third, static_cast<std::uint16_t>(0x3000U | immediate));
+        else
+            backing.put32(third - base, 0xe280'0000U | immediate);
+    };
+    if (thumb) {
+        thumb_branch(first, second);
+        put16(second, 0x3001); // adds r0, #1
+        thumb_branch(second + 2U, third);
+        put16(third + 2U, 0xdf00); // svc #0
+    } else {
+        backing.put32(0, 0xea00'0000U | ((second - (first + 8U)) / 4U & 0x00ff'ffffU));
+        backing.put32(page, 0xe280'0001U); // add r0, r0, #1
+        backing.put32(page + 4U, 0xea00'0000U | ((third - (second + 4U + 8U)) / 4U & 0x00ff'ffffU));
+        backing.put32(2 * page + 4U, 0xef00'0000U); // svc #0
+    }
+    set_third(2);
+    JitMapping mapping{generation, base, backing, 4};
+    JitExecutor executor{::uml::cpu::EngineConfiguration{},
+        JitExecutorDiagnosticsOptions{.saved_word_capacity = thumb ? 4U : 5U}};
+    StaticGuestMemory memory;
+    arm64::CpuState cpu{};
+    cpu.a32 = 1;
+    const auto call = [&] {
+        require(executor.begin_execution(generation, cpu.pc));
+        std::size_t executed = 0;
+        const auto event = executor.run_a32_block(cpu, memory, generation, executed);
+        executor.end_execution();
+        return Run{event, executed};
+    };
+    const auto entry = [&](std::uint32_t address) {
+        return thumb ? arm64::aarch32::t32_key(address) : arm64::aarch32::a32_key(address);
+    };
+    const auto chain = [&] {
+        cpu.pc = entry(first);
+        cpu.registers[0] = 0;
+        return call();
+    };
+    const auto link_up = [&](unsigned expected) {
+        for (int attempt = 0; attempt < 8; ++attempt) {
+            const auto head = chain();
+            auto run = head;
+            while (run.event == ::uml::cpu::EngineEvent::continued)
+                run = call();
+            require(run.event == ::uml::cpu::EngineEvent::system_call);
+            if (head.event == ::uml::cpu::EngineEvent::system_call && head.executed == 5) {
+                require(cpu.registers[0] == expected);
+                return;
+            }
+        }
+        require(false);
+    };
+    link_up(3);
+    const auto before = executor.cache_validation_diagnostics();
 
-	/* A page no block is on changes nothing. */
-	darwin_uml_static_vm_invalidate_code(base + 3 * page);
-	auto run = chain();
-	require(run.event == ::uml::cpu::EngineEvent::system_call);
-	require(run.executed == 5);
-	require(cpu.registers[0] == 3);
+    /* A page no block is on changes nothing. */
+    darwin_uml_static_vm_invalidate_code(base + 3 * page);
+    auto run = chain();
+    require(run.event == ::uml::cpu::EngineEvent::system_call);
+    require(run.executed == 5);
+    require(cpu.registers[0] == 3);
 
-	/* The third block's page: only that block leaves its chain. */
-	set_third(7);
-	darwin_uml_static_vm_invalidate_code(third);
-	run = chain();
-	require(run.event == ::uml::cpu::EngineEvent::continued);
-	require(run.executed == 3);
-	require(cpu.registers[0] == 1);
-	run = call();
-	require(run.event == ::uml::cpu::EngineEvent::system_call);
-	require(cpu.registers[0] == 8);
-	link_up(8);
+    /* The third block's page: only that block leaves its chain. */
+    set_third(7);
+    darwin_uml_static_vm_invalidate_code(third);
+    run = chain();
+    require(run.event == ::uml::cpu::EngineEvent::continued);
+    require(run.executed == 3);
+    require(cpu.registers[0] == 1);
+    run = call();
+    require(run.event == ::uml::cpu::EngineEvent::system_call);
+    require(cpu.registers[0] == 8);
+    link_up(8);
 
-	const auto after = executor.cache_validation_diagnostics();
-	require(after.link_wipes == before.link_wipes);
-	require(after.link_ranged_passes == before.link_ranged_passes + 2);
-	require(after.link_records_retired == before.link_records_retired + 1);
-	require(after.link_ranged_misses == 0);
-	require(after.saved_word_shortfalls == 0);
+    const auto after = executor.cache_validation_diagnostics();
+    require(after.link_wipes == before.link_wipes);
+    require(after.link_ranged_passes == before.link_ranged_passes + 2);
+    require(after.link_records_retired == before.link_records_retired + 1);
+    require(after.link_ranged_misses == 0);
+    require(after.saved_word_shortfalls == 0);
 
-	/* The second block occupies two words even in Thumb mode, where it
+    /* The second block occupies two words even in Thumb mode, where it
 	 * spans three halfwords. The third block still holds its own copy. */
-	if (thumb)
-		put16(second, 0x3003);
-	else
-		backing.put32(page, 0xe280'0003U);
-	darwin_uml_static_vm_invalidate_code(second);
-	link_up(10);
-	require(executor.cache_validation_diagnostics().saved_word_shortfalls == 0);
+    if (thumb)
+        put16(second, 0x3003);
+    else
+        backing.put32(page, 0xe280'0003U);
+    darwin_uml_static_vm_invalidate_code(second);
+    link_up(10);
+    require(executor.cache_validation_diagnostics().saved_word_shortfalls == 0);
 }
 
-void colliding_modes_keep_independent_validation_sequences()
-{
-	constexpr unsigned long generation = 8173;
-	constexpr std::uint64_t base = 0x74'0000;
-	const auto sets = arm64::jit_cache_geometry().cache_sets;
-	const auto tagged = arm64::translation_key(base, arm64::translation_mode_tbi);
-	require(arm64::cache_index(generation, base, sets) ==
-		arm64::cache_index(generation, tagged, sets));
-	JitBacking backing{2};
-	backing.put32(0, system_call);
-	JitMapping mapping{generation, base, backing, 2};
-	JitExecutor executor{::uml::cpu::EngineConfiguration{}};
-	StaticGuestMemory memory;
-	arm64::CpuState cpu{};
-	const auto visit = [&](bool tbi) {
-		cpu.tbi_enabled = tbi;
-		cpu.pc = base;
-		const auto run = run_once(executor, memory, generation, cpu);
-		require(run.event == ::uml::cpu::EngineEvent::system_call);
-		require(run.executed == 1);
-	};
-	visit(false);
-	visit(true);
-	visit(false);
-	require(executor.cache_validation_diagnostics().translations == 2);
-	darwin_uml_static_vm_invalidate_code(base + DARWIN_UML_GUEST_PAGE_SIZE);
-	visit(true);
-	visit(true);
-	require(executor.cache_validation_diagnostics().validation_hits == 1);
-	visit(false);
-	visit(true);
-	const auto result = executor.cache_validation_diagnostics();
-	require(result.validation_hits == 2);
-	require(result.translations == 2);
+void colliding_modes_keep_independent_validation_sequences() {
+    constexpr unsigned long generation = 8173;
+    constexpr std::uint64_t base = 0x74'0000;
+    const auto sets = arm64::jit_cache_geometry().cache_sets;
+    const auto tagged = arm64::translation_key(base, arm64::translation_mode_tbi);
+    require(
+        arm64::cache_index(generation, base, sets) == arm64::cache_index(generation, tagged, sets));
+    JitBacking backing{2};
+    backing.put32(0, system_call);
+    JitMapping mapping{generation, base, backing, 2};
+    JitExecutor executor{::uml::cpu::EngineConfiguration{}};
+    StaticGuestMemory memory;
+    arm64::CpuState cpu{};
+    const auto visit = [&](bool tbi) {
+        cpu.tbi_enabled = tbi;
+        cpu.pc = base;
+        const auto run = run_once(executor, memory, generation, cpu);
+        require(run.event == ::uml::cpu::EngineEvent::system_call);
+        require(run.executed == 1);
+    };
+    visit(false);
+    visit(true);
+    visit(false);
+    require(executor.cache_validation_diagnostics().translations == 2);
+    darwin_uml_static_vm_invalidate_code(base + DARWIN_UML_GUEST_PAGE_SIZE);
+    visit(true);
+    visit(true);
+    require(executor.cache_validation_diagnostics().validation_hits == 1);
+    visit(false);
+    visit(true);
+    const auto result = executor.cache_validation_diagnostics();
+    require(result.validation_hits == 2);
+    require(result.translations == 2);
 
-	/* A publication to their own page retires both units even if
+    /* A publication to their own page retires both units even if
 	 * their guest bytes have stayed the same. */
-	darwin_uml_static_vm_invalidate_code(base);
-	visit(false);
-	visit(true);
-	visit(false);
-	const auto retired = executor.cache_validation_diagnostics();
-	require(retired.v2_retired_lookups == result.v2_retired_lookups + 2);
-	require(retired.translations == result.translations + 2);
+    darwin_uml_static_vm_invalidate_code(base);
+    visit(false);
+    visit(true);
+    visit(false);
+    const auto retired = executor.cache_validation_diagnostics();
+    require(retired.v2_retired_lookups == result.v2_retired_lookups + 2);
+    require(retired.translations == result.translations + 2);
 }
 
-void cache_replacement_keeps_validation_metadata_bounded()
-{
-	constexpr unsigned long generation = 8106;
-	constexpr std::uint64_t base = 0xa0'0000;
-	constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
-	/* Five offsets that land in one cache set, so they contend for four
+void cache_replacement_keeps_validation_metadata_bounded() {
+    constexpr unsigned long generation = 8106;
+    constexpr std::uint64_t base = 0xa0'0000;
+    constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
+    /* Five offsets that land in one cache set, so they contend for four
 	 * ways. The set count is chosen at runtime from the cache budget, so
 	 * these are searched for rather than written down.
 	 */
-	const auto sets = arm64::jit_cache_geometry().cache_sets;
-	std::array<std::size_t, 5> offsets{};
-	{
-		const auto target = arm64::cache_index(generation, base, sets);
-		std::size_t found = 1;
-		for (std::size_t offset = 4; found < offsets.size();
-		     offset += 4) {
-			require(offset < (std::size_t{1} << 30U));
-			if (arm64::cache_index(generation, base + offset,
-				    sets) == target)
-				offsets[found++] = offset;
-		}
-	}
-	const std::size_t pages = offsets.back() / page + 1U;
+    const auto sets = arm64::jit_cache_geometry().cache_sets;
+    std::array<std::size_t, 5> offsets{};
+    {
+        const auto target = arm64::cache_index(generation, base, sets);
+        std::size_t found = 1;
+        for (std::size_t offset = 4; found < offsets.size(); offset += 4) {
+            require(offset < (std::size_t{1} << 30U));
+            if (arm64::cache_index(generation, base + offset, sets) == target)
+                offsets[found++] = offset;
+        }
+    }
+    const std::size_t pages = offsets.back() / page + 1U;
 
-	JitBacking backing{pages};
-	for (const auto offset : offsets)
-		backing.put32(offset, system_call);
-	JitMapping mapping{generation, base, backing, pages};
-	/* Exactly one saved word per way. The fifth translation has to
+    JitBacking backing{pages};
+    for (const auto offset : offsets)
+        backing.put32(offset, system_call);
+    JitMapping mapping{generation, base, backing, pages};
+    /* Exactly one saved word per way. The fifth translation has to
 	 * reuse the word of the way it replaces. */
-	JitExecutor executor{::uml::cpu::EngineConfiguration{},
-		JitExecutorDiagnosticsOptions{.saved_word_capacity = arm64::cache_ways}};
-	StaticGuestMemory memory;
-	arm64::CpuState cpu{};
-	for (const auto offset : offsets) {
-		cpu.pc = base + offset;
-		const auto run = run_once(executor, memory, generation, cpu);
-		require(run.event == ::uml::cpu::EngineEvent::system_call);
-		require(run.executed == 1);
-	}
-	auto diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.translations == offsets.size());
-	require(diagnostics.cache_replacements == 1);
-	require(diagnostics.saved_word_shortfalls == 0);
+    JitExecutor executor{::uml::cpu::EngineConfiguration{},
+        JitExecutorDiagnosticsOptions{.saved_word_capacity = arm64::cache_ways}};
+    StaticGuestMemory memory;
+    arm64::CpuState cpu{};
+    for (const auto offset : offsets) {
+        cpu.pc = base + offset;
+        const auto run = run_once(executor, memory, generation, cpu);
+        require(run.event == ::uml::cpu::EngineEvent::system_call);
+        require(run.executed == 1);
+    }
+    auto diagnostics = executor.cache_validation_diagnostics();
+    require(diagnostics.translations == offsets.size());
+    require(diagnostics.cache_replacements == 1);
+    require(diagnostics.saved_word_shortfalls == 0);
 
-	darwin_uml_static_vm_invalidate_code(base + page - 4U);
-	cpu.pc = base + offsets.back();
-	require(run_once(executor, memory, generation, cpu).event ==
-		::uml::cpu::EngineEvent::system_call);
-	diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.validation_attempts == 1);
-	require(diagnostics.validation_hits == 1);
+    darwin_uml_static_vm_invalidate_code(base + page - 4U);
+    cpu.pc = base + offsets.back();
+    require(
+        run_once(executor, memory, generation, cpu).event == ::uml::cpu::EngineEvent::system_call);
+    diagnostics = executor.cache_validation_diagnostics();
+    require(diagnostics.validation_attempts == 1);
+    require(diagnostics.validation_hits == 1);
 
-	const auto translations = diagnostics.translations;
-	cpu.pc = base + offsets.front();
-	require(run_once(executor, memory, generation, cpu).event ==
-		::uml::cpu::EngineEvent::system_call);
-	diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.validation_attempts == 1);
-	require(diagnostics.translations == translations + 1U);
-	require(diagnostics.saved_word_shortfalls == 0);
+    const auto translations = diagnostics.translations;
+    cpu.pc = base + offsets.front();
+    require(
+        run_once(executor, memory, generation, cpu).event == ::uml::cpu::EngineEvent::system_call);
+    diagnostics = executor.cache_validation_diagnostics();
+    require(diagnostics.validation_attempts == 1);
+    require(diagnostics.translations == translations + 1U);
+    require(diagnostics.saved_word_shortfalls == 0);
 }
 
-void arena_reset_discards_saved_validation_words()
-{
-	constexpr unsigned long generation = 8107;
-	constexpr std::uint64_t base = 0xa4'0000;
-	constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
-	std::vector<std::uint32_t> instructions(page / sizeof(std::uint32_t),
-		system_call);
-	JitBacking backing{1};
-	backing.put(0, std::as_bytes(std::span{instructions}));
-	JitMapping mapping{generation, base, backing, 1};
-	JitExecutor executor{
-		::uml::cpu::EngineConfiguration{},
-		JitExecutorDiagnosticsOptions{
-			.reuse_validated_stale_blocks = true,
-			.code_arena_size = 16U * 1024U,
-			.saved_word_capacity = 4,
-		}};
-	StaticGuestMemory memory;
-	arm64::CpuState cpu{};
+void arena_reset_discards_saved_validation_words() {
+    constexpr unsigned long generation = 8107;
+    constexpr std::uint64_t base = 0xa4'0000;
+    constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
+    std::vector<std::uint32_t> instructions(page / sizeof(std::uint32_t), system_call);
+    JitBacking backing{1};
+    backing.put(0, std::as_bytes(std::span{instructions}));
+    JitMapping mapping{generation, base, backing, 1};
+    JitExecutor executor{::uml::cpu::EngineConfiguration{},
+        JitExecutorDiagnosticsOptions{
+            .reuse_validated_stale_blocks = true,
+            .code_arena_size = 16U * 1024U,
+            .saved_word_capacity = 4,
+        }};
+    StaticGuestMemory memory;
+    arm64::CpuState cpu{};
 
-	std::size_t compiled = 0;
-	for (; compiled < instructions.size(); ++compiled) {
-		cpu.pc = base + compiled * sizeof(std::uint32_t);
-		require(run_once(executor, memory, generation, cpu).event ==
-			::uml::cpu::EngineEvent::system_call);
-		if (executor.cache_validation_diagnostics().arena_resets != 0)
-			break;
-	}
-	require(compiled < instructions.size());
-	auto diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.arena_resets == 1);
-	const auto translations = diagnostics.translations;
-	const auto attempts = diagnostics.validation_attempts;
-	/* The arena held four words, so the blocks before the reset ran out of
+    std::size_t compiled = 0;
+    for (; compiled < instructions.size(); ++compiled) {
+        cpu.pc = base + compiled * sizeof(std::uint32_t);
+        require(run_once(executor, memory, generation, cpu).event ==
+            ::uml::cpu::EngineEvent::system_call);
+        if (executor.cache_validation_diagnostics().arena_resets != 0)
+            break;
+    }
+    require(compiled < instructions.size());
+    auto diagnostics = executor.cache_validation_diagnostics();
+    require(diagnostics.arena_resets == 1);
+    const auto translations = diagnostics.translations;
+    const auto attempts = diagnostics.validation_attempts;
+    /* The arena held four words, so the blocks before the reset ran out of
 	 * them; the block that triggered the reset is the first after it. */
-	const auto shortfalls = diagnostics.saved_word_shortfalls;
-	require(shortfalls > 0);
+    const auto shortfalls = diagnostics.saved_word_shortfalls;
+    require(shortfalls > 0);
 
-	for (std::size_t block = 0; block < 3; ++block) {
-		cpu.pc = base + block * sizeof(std::uint32_t);
-		require(run_once(executor, memory, generation, cpu).event ==
-			::uml::cpu::EngineEvent::system_call);
-	}
-	diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.translations == translations + 3U);
-	require(diagnostics.validation_attempts == attempts);
-	/* The saved words of the discarded blocks went with them: the four
+    for (std::size_t block = 0; block < 3; ++block) {
+        cpu.pc = base + block * sizeof(std::uint32_t);
+        require(run_once(executor, memory, generation, cpu).event ==
+            ::uml::cpu::EngineEvent::system_call);
+    }
+    diagnostics = executor.cache_validation_diagnostics();
+    require(diagnostics.translations == translations + 3U);
+    require(diagnostics.validation_attempts == attempts);
+    /* The saved words of the discarded blocks went with them: the four
 	 * blocks since the reset fill the arena exactly, so none of them ran
 	 * out of words. An arena that kept its words across the reset would
 	 * refuse them all. */
-	require(diagnostics.saved_word_shortfalls == shortfalls);
+    require(diagnostics.saved_word_shortfalls == shortfalls);
 }
 
-void full_saved_word_arena_runs_blocks_unvalidated()
-{
-	constexpr unsigned long generation = 8112;
-	constexpr std::uint64_t base = 0xa8'0000;
-	constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
-	/* Three one-instruction blocks on the first page; the arena holds the
+void full_saved_word_arena_runs_blocks_unvalidated() {
+    constexpr unsigned long generation = 8112;
+    constexpr std::uint64_t base = 0xa8'0000;
+    constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
+    /* Three one-instruction blocks on the first page; the arena holds the
 	 * words of two. The unrelated change below is on the second page. */
-	JitBacking backing{2};
-	for (std::size_t block = 0; block < 3; ++block)
-		backing.put32(block * 4U, system_call);
-	JitMapping mapping{generation, base, backing, 2};
-	JitExecutor executor{
-		::uml::cpu::EngineConfiguration{},
-		JitExecutorDiagnosticsOptions{.saved_word_capacity = 2}};
-	StaticGuestMemory memory;
-	arm64::CpuState cpu{};
-	const auto run_block = [&](std::size_t block) {
-		cpu.pc = base + block * 4U;
-		const auto run = run_once(executor, memory, generation, cpu);
-		require(run.event == ::uml::cpu::EngineEvent::system_call);
-		require(run.executed == 1);
-	};
-	for (std::size_t block = 0; block < 3; ++block)
-		run_block(block);
-	auto diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.translations == 3);
-	require(diagnostics.saved_word_shortfalls == 1);
+    JitBacking backing{2};
+    for (std::size_t block = 0; block < 3; ++block)
+        backing.put32(block * 4U, system_call);
+    JitMapping mapping{generation, base, backing, 2};
+    JitExecutor executor{
+        ::uml::cpu::EngineConfiguration{}, JitExecutorDiagnosticsOptions{.saved_word_capacity = 2}};
+    StaticGuestMemory memory;
+    arm64::CpuState cpu{};
+    const auto run_block = [&](std::size_t block) {
+        cpu.pc = base + block * 4U;
+        const auto run = run_once(executor, memory, generation, cpu);
+        require(run.event == ::uml::cpu::EngineEvent::system_call);
+        require(run.executed == 1);
+    };
+    for (std::size_t block = 0; block < 3; ++block)
+        run_block(block);
+    auto diagnostics = executor.cache_validation_diagnostics();
+    require(diagnostics.translations == 3);
+    require(diagnostics.saved_word_shortfalls == 1);
 
-	darwin_uml_static_vm_invalidate_code(base + page);
-	run_block(0);
-	run_block(1);
-	diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.translations == 3);
-	require(diagnostics.validation_attempts == 2);
-	require(diagnostics.validation_hits == 2);
+    darwin_uml_static_vm_invalidate_code(base + page);
+    run_block(0);
+    run_block(1);
+    diagnostics = executor.cache_validation_diagnostics();
+    require(diagnostics.translations == 3);
+    require(diagnostics.validation_attempts == 2);
+    require(diagnostics.validation_hits == 2);
 
-	/* A block with no saved words cannot be proved unchanged, so the stale
+    /* A block with no saved words cannot be proved unchanged, so the stale
 	 * lookup translates it again, exactly as for a changed block. */
-	run_block(2);
-	diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.translations == 4);
-	require(diagnostics.validation_attempts == 3);
-	require(diagnostics.validation_hits == 2);
-	require(diagnostics.validation_mismatches == 1);
-	require(diagnostics.saved_word_shortfalls == 2);
-	/* The unrelated change kept every link, but nothing was compared for
+    run_block(2);
+    diagnostics = executor.cache_validation_diagnostics();
+    require(diagnostics.translations == 4);
+    require(diagnostics.validation_attempts == 3);
+    require(diagnostics.validation_hits == 2);
+    require(diagnostics.validation_mismatches == 1);
+    require(diagnostics.saved_word_shortfalls == 2);
+    /* The unrelated change kept every link, but nothing was compared for
 	 * this block: its mismatch is no ranged miss. */
-	require(diagnostics.link_ranged_misses == 0);
+    require(diagnostics.link_ranged_misses == 0);
 }
 
 /* Each rewrite frees exactly two words. An unrelated publication still
  * validates the replacement and the block on the neighbouring page. */
-void validation_copies_are_reused_only_after_discard()
-{
-	constexpr unsigned long generation = 8132;
-	constexpr std::uint64_t base = 0x97'0000;
-	constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
-	JitBacking backing{4};
-	for (const auto offset : std::array<std::size_t, 2>{0, page}) {
-		backing.put32(offset, move_immediate(0, 1));
-		backing.put32(offset + 4, system_call);
-	}
-	backing.put32(2 * page, move_immediate(0, 7));
-	backing.put32(2 * page + 4, move_immediate(0, 8));
-	backing.put32(2 * page + 8, system_call);
-	JitMapping mapping{generation, base, backing, 4};
-	JitExecutor executor{::uml::cpu::EngineConfiguration{},
-		JitExecutorDiagnosticsOptions{.saved_word_capacity = 4}};
-	StaticGuestMemory memory;
-	const auto run = [&](std::uint64_t offset, unsigned value) {
-		arm64::CpuState cpu{};
-		cpu.pc = base + offset;
-		require(run_once(executor, memory, generation, cpu).event ==
-			::uml::cpu::EngineEvent::system_call);
-		require(cpu.registers[0] == value);
-	};
-	run(0, 1);
-	run(page, 1);
-	constexpr unsigned rounds = 64;
-	for (unsigned round = 0; round < rounds; ++round) {
-		write_mapped32(generation, base, move_immediate(0, round + 2));
-		darwin_uml_static_vm_invalidate_code(base);
-		run(0, round + 2);
-		darwin_uml_static_vm_invalidate_code(base + 3 * page);
-		run(0, round + 2);
-		run(page, 1);
-	}
-	auto counts = executor.cache_validation_diagnostics();
-	require(counts.translations == 2 + rounds && counts.saved_word_shortfalls == 0);
-	require(counts.validation_hits == 2 * rounds && counts.validation_mismatches == rounds);
+void validation_copies_are_reused_only_after_discard() {
+    constexpr unsigned long generation = 8132;
+    constexpr std::uint64_t base = 0x97'0000;
+    constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
+    JitBacking backing{4};
+    for (const auto offset : std::array<std::size_t, 2>{0, page}) {
+        backing.put32(offset, move_immediate(0, 1));
+        backing.put32(offset + 4, system_call);
+    }
+    backing.put32(2 * page, move_immediate(0, 7));
+    backing.put32(2 * page + 4, move_immediate(0, 8));
+    backing.put32(2 * page + 8, system_call);
+    JitMapping mapping{generation, base, backing, 4};
+    JitExecutor executor{
+        ::uml::cpu::EngineConfiguration{}, JitExecutorDiagnosticsOptions{.saved_word_capacity = 4}};
+    StaticGuestMemory memory;
+    const auto run = [&](std::uint64_t offset, unsigned value) {
+        arm64::CpuState cpu{};
+        cpu.pc = base + offset;
+        require(run_once(executor, memory, generation, cpu).event ==
+            ::uml::cpu::EngineEvent::system_call);
+        require(cpu.registers[0] == value);
+    };
+    run(0, 1);
+    run(page, 1);
+    constexpr unsigned rounds = 64;
+    for (unsigned round = 0; round < rounds; ++round) {
+        write_mapped32(generation, base, move_immediate(0, round + 2));
+        darwin_uml_static_vm_invalidate_code(base);
+        run(0, round + 2);
+        darwin_uml_static_vm_invalidate_code(base + 3 * page);
+        run(0, round + 2);
+        run(page, 1);
+    }
+    auto counts = executor.cache_validation_diagnostics();
+    require(counts.translations == 2 + rounds && counts.saved_word_shortfalls == 0);
+    require(counts.validation_hits == 2 * rounds && counts.validation_mismatches == rounds);
 
-	/* A one-word replacement and a three-word newcomer cannot take
+    /* A one-word replacement and a three-word newcomer cannot take
 	 * the two-word span. The next two-word block can. */
-	write_mapped32(generation, base, system_call);
-	darwin_uml_static_vm_invalidate_code(base);
-	run(0, 0);
-	run(2 * page, 8);
-	write_mapped32(generation, base, move_immediate(0, 9));
-	darwin_uml_static_vm_invalidate_code(base);
-	run(0, 9);
-	darwin_uml_static_vm_invalidate_code(base + 3 * page);
-	run(0, 9);
-	run(page, 1);
-	counts = executor.cache_validation_diagnostics();
-	require(counts.saved_word_shortfalls == 2 && counts.validation_hits == 2 * rounds + 2);
+    write_mapped32(generation, base, system_call);
+    darwin_uml_static_vm_invalidate_code(base);
+    run(0, 0);
+    run(2 * page, 8);
+    write_mapped32(generation, base, move_immediate(0, 9));
+    darwin_uml_static_vm_invalidate_code(base);
+    run(0, 9);
+    darwin_uml_static_vm_invalidate_code(base + 3 * page);
+    run(0, 9);
+    run(page, 1);
+    counts = executor.cache_validation_diagnostics();
+    require(counts.saved_word_shortfalls == 2 && counts.validation_hits == 2 * rounds + 2);
 }
 
-void reuse_preserves_the_tail_for_a_different_length()
-{
-	constexpr unsigned long generation = 8174;
-	constexpr std::uint64_t base = 0x75'0000;
-	constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
-	JitBacking backing{3};
-	backing.put32(0, move_immediate(0, 1));
-	backing.put32(4, system_call);
-	backing.put32(page, move_immediate(0, 3));
-	backing.put32(page + 4, move_immediate(1, 4));
-	backing.put32(page + 8, system_call);
-	JitMapping mapping{generation, base, backing, 3};
-	JitExecutor executor{::uml::cpu::EngineConfiguration{},
-		JitExecutorDiagnosticsOptions{.saved_word_capacity = 5}};
-	StaticGuestMemory memory;
-	const auto visit = [&](std::uint64_t offset, unsigned expected) {
-		arm64::CpuState cpu{};
-		cpu.pc = base + offset;
-		require(run_once(executor, memory, generation, cpu).event ==
-			::uml::cpu::EngineEvent::system_call);
-		require(cpu.registers[0] == expected);
-	};
-	visit(0, 1);
-	write_mapped32(generation, base, move_immediate(0, 2));
-	darwin_uml_static_vm_invalidate_code(base);
-	visit(0, 2);
-	visit(page, 3);
-	require(executor.cache_validation_diagnostics().saved_word_shortfalls == 0);
-	darwin_uml_static_vm_invalidate_code(base + 2 * page);
-	visit(page, 3);
-	visit(0, 2);
-	const auto counts = executor.cache_validation_diagnostics();
-	require(counts.translations == 3 && counts.validation_hits == 2);
+void reuse_preserves_the_tail_for_a_different_length() {
+    constexpr unsigned long generation = 8174;
+    constexpr std::uint64_t base = 0x75'0000;
+    constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
+    JitBacking backing{3};
+    backing.put32(0, move_immediate(0, 1));
+    backing.put32(4, system_call);
+    backing.put32(page, move_immediate(0, 3));
+    backing.put32(page + 4, move_immediate(1, 4));
+    backing.put32(page + 8, system_call);
+    JitMapping mapping{generation, base, backing, 3};
+    JitExecutor executor{
+        ::uml::cpu::EngineConfiguration{}, JitExecutorDiagnosticsOptions{.saved_word_capacity = 5}};
+    StaticGuestMemory memory;
+    const auto visit = [&](std::uint64_t offset, unsigned expected) {
+        arm64::CpuState cpu{};
+        cpu.pc = base + offset;
+        require(run_once(executor, memory, generation, cpu).event ==
+            ::uml::cpu::EngineEvent::system_call);
+        require(cpu.registers[0] == expected);
+    };
+    visit(0, 1);
+    write_mapped32(generation, base, move_immediate(0, 2));
+    darwin_uml_static_vm_invalidate_code(base);
+    visit(0, 2);
+    visit(page, 3);
+    require(executor.cache_validation_diagnostics().saved_word_shortfalls == 0);
+    darwin_uml_static_vm_invalidate_code(base + 2 * page);
+    visit(page, 3);
+    visit(0, 2);
+    const auto counts = executor.cache_validation_diagnostics();
+    require(counts.translations == 3 && counts.validation_hits == 2);
 }
 
-void a_cache_reset_forgets_discarded_spans()
-{
-	constexpr unsigned long generation = 8133;
-	constexpr std::uint64_t base = 0x98'0000;
-	constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
-	JitBacking backing{3};
-	backing.put32(0, move_immediate(0, 1));
-	backing.put32(4, system_call);
-	backing.put32(page, move_immediate(0, 3));
-	backing.put32(page + 4, system_call);
-	JitMapping mapping{generation, base, backing, 3};
-	JitExecutor executor{::uml::cpu::EngineConfiguration{},
-		JitExecutorDiagnosticsOptions{.saved_word_capacity = 2, .v2_unit_capacity = 2}};
-	StaticGuestMemory memory;
-	const auto run = [&](unsigned offset) {
-		arm64::CpuState cpu{};
-		cpu.pc = base + offset;
-		require(run_once(executor, memory, generation, cpu).event ==
-			::uml::cpu::EngineEvent::system_call);
-	};
-	run(0);
-	write_mapped32(generation, base, system_call);
-	darwin_uml_static_vm_invalidate_code(base);
-	run(0); // A free two-word span, both units in use.
-	run(page); // Recycle and use both words of the new fill.
-	write_mapped32(generation, base, move_immediate(0, 2));
-	darwin_uml_static_vm_invalidate_code(base);
-	run(0); // No span from the previous fill may be reused here.
-	const auto counts = executor.cache_validation_diagnostics();
-	require(counts.v2_unit_pool_resets == 1 && counts.saved_word_shortfalls == 2);
-	darwin_uml_static_vm_invalidate_code(base + 2 * page);
-	run(page);
-	require(executor.cache_validation_diagnostics().validation_hits == 1);
+void a_cache_reset_forgets_discarded_spans() {
+    constexpr unsigned long generation = 8133;
+    constexpr std::uint64_t base = 0x98'0000;
+    constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
+    JitBacking backing{3};
+    backing.put32(0, move_immediate(0, 1));
+    backing.put32(4, system_call);
+    backing.put32(page, move_immediate(0, 3));
+    backing.put32(page + 4, system_call);
+    JitMapping mapping{generation, base, backing, 3};
+    JitExecutor executor{::uml::cpu::EngineConfiguration{},
+        JitExecutorDiagnosticsOptions{.saved_word_capacity = 2, .v2_unit_capacity = 2}};
+    StaticGuestMemory memory;
+    const auto run = [&](unsigned offset) {
+        arm64::CpuState cpu{};
+        cpu.pc = base + offset;
+        require(run_once(executor, memory, generation, cpu).event ==
+            ::uml::cpu::EngineEvent::system_call);
+    };
+    run(0);
+    write_mapped32(generation, base, system_call);
+    darwin_uml_static_vm_invalidate_code(base);
+    run(0); // A free two-word span, both units in use.
+    run(page); // Recycle and use both words of the new fill.
+    write_mapped32(generation, base, move_immediate(0, 2));
+    darwin_uml_static_vm_invalidate_code(base);
+    run(0); // No span from the previous fill may be reused here.
+    const auto counts = executor.cache_validation_diagnostics();
+    require(counts.v2_unit_pool_resets == 1 && counts.saved_word_shortfalls == 2);
+    darwin_uml_static_vm_invalidate_code(base + 2 * page);
+    run(page);
+    require(executor.cache_validation_diagnostics().validation_hits == 1);
 }
 
-void reordered_words_cannot_hide_behind_a_digest_collision()
-{
-	constexpr unsigned long generation = 8108;
-	constexpr std::uint64_t base = 0xa8'0000;
-	constexpr auto first = move_immediate(0, 1);
-	constexpr std::uint32_t second = 0x9100'0800U; // add x0, x0, #2
-	static_assert((first ^ second) == (second ^ first));
-	static_assert(static_cast<std::uint32_t>(first + second) ==
-		static_cast<std::uint32_t>(second + first));
-	JitBacking backing{1};
-	backing.put32(0, first);
-	backing.put32(4, second);
-	backing.put32(8, system_call);
-	JitMapping mapping{generation, base, backing, 1};
-	JitExecutor executor{::uml::cpu::EngineConfiguration{}};
-	StaticGuestMemory memory;
-	arm64::CpuState cpu{};
+void reordered_words_cannot_hide_behind_a_digest_collision() {
+    constexpr unsigned long generation = 8108;
+    constexpr std::uint64_t base = 0xa8'0000;
+    constexpr auto first = move_immediate(0, 1);
+    constexpr std::uint32_t second = 0x9100'0800U; // add x0, x0, #2
+    static_assert((first ^ second) == (second ^ first));
+    static_assert(
+        static_cast<std::uint32_t>(first + second) == static_cast<std::uint32_t>(second + first));
+    JitBacking backing{1};
+    backing.put32(0, first);
+    backing.put32(4, second);
+    backing.put32(8, system_call);
+    JitMapping mapping{generation, base, backing, 1};
+    JitExecutor executor{::uml::cpu::EngineConfiguration{}};
+    StaticGuestMemory memory;
+    arm64::CpuState cpu{};
 
-	cpu.pc = base;
-	require(run_once(executor, memory, generation, cpu).event ==
-		::uml::cpu::EngineEvent::system_call);
-	require(cpu.registers[0] == 3);
+    cpu.pc = base;
+    require(
+        run_once(executor, memory, generation, cpu).event == ::uml::cpu::EngineEvent::system_call);
+    require(cpu.registers[0] == 3);
 
-	write_mapped32(generation, base, second);
-	write_mapped32(generation, base + 4, first);
-	darwin_uml_static_vm_invalidate_code(base);
-	cpu.pc = base;
-	cpu.registers[0] = 0;
-	require(run_once(executor, memory, generation, cpu).event ==
-		::uml::cpu::EngineEvent::system_call);
-	require(cpu.registers[0] == 1);
-	const auto diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.translations == 2);
-	require(diagnostics.validation_mismatches == 1);
-	require(diagnostics.validation_hits == 0);
+    write_mapped32(generation, base, second);
+    write_mapped32(generation, base + 4, first);
+    darwin_uml_static_vm_invalidate_code(base);
+    cpu.pc = base;
+    cpu.registers[0] = 0;
+    require(
+        run_once(executor, memory, generation, cpu).event == ::uml::cpu::EngineEvent::system_call);
+    require(cpu.registers[0] == 1);
+    const auto diagnostics = executor.cache_validation_diagnostics();
+    require(diagnostics.translations == 2);
+    require(diagnostics.validation_mismatches == 1);
+    require(diagnostics.validation_hits == 0);
 }
 
 struct Timing final {
-	std::chrono::nanoseconds elapsed{};
-	JitCacheValidationDiagnostics diagnostics{};
+    std::chrono::nanoseconds elapsed{};
+    JitCacheValidationDiagnostics diagnostics{};
 };
 
 [[nodiscard]] Timing repeated_unrelated_changes(
-	bool reuse, unsigned long generation, std::uint64_t base)
-{
-	constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
-	constexpr std::size_t iterations = 128;
-	JitBacking backing{2};
-	backing.put32(0, move_immediate(0, 7));
-	backing.put32(4, system_call);
-	JitMapping mapping{generation, base, backing, 2};
-	JitExecutor executor{
-		::uml::cpu::EngineConfiguration{},
-		JitExecutorDiagnosticsOptions{
-			.reuse_validated_stale_blocks = reuse,
-		}};
-	StaticGuestMemory memory;
-	arm64::CpuState cpu{};
-	cpu.pc = base;
-	require(run_once(executor, memory, generation, cpu).event ==
-		::uml::cpu::EngineEvent::system_call);
+    bool reuse, unsigned long generation, std::uint64_t base) {
+    constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
+    constexpr std::size_t iterations = 128;
+    JitBacking backing{2};
+    backing.put32(0, move_immediate(0, 7));
+    backing.put32(4, system_call);
+    JitMapping mapping{generation, base, backing, 2};
+    JitExecutor executor{::uml::cpu::EngineConfiguration{},
+        JitExecutorDiagnosticsOptions{
+            .reuse_validated_stale_blocks = reuse,
+        }};
+    StaticGuestMemory memory;
+    arm64::CpuState cpu{};
+    cpu.pc = base;
+    require(
+        run_once(executor, memory, generation, cpu).event == ::uml::cpu::EngineEvent::system_call);
 
-	const auto start = std::chrono::steady_clock::now();
-	for (std::size_t iteration = 0; iteration < iterations; ++iteration) {
-		darwin_uml_static_vm_invalidate_code(base + page);
-		cpu.pc = base;
-		require(run_once(executor, memory, generation, cpu).event ==
-			::uml::cpu::EngineEvent::system_call);
-	}
-	const auto end = std::chrono::steady_clock::now();
-	const auto diagnostics = executor.cache_validation_diagnostics();
-	if (reuse) {
-		require(diagnostics.translations == 1);
-		require(diagnostics.validation_hits == iterations);
-	} else {
-		require(diagnostics.translations == iterations + 1U);
-		require(diagnostics.validation_attempts == 0);
-	}
-	return {
-		.elapsed =
-			std::chrono::duration_cast<std::chrono::nanoseconds>(end - start),
-		.diagnostics = diagnostics,
-	};
+    const auto start = std::chrono::steady_clock::now();
+    for (std::size_t iteration = 0; iteration < iterations; ++iteration) {
+        darwin_uml_static_vm_invalidate_code(base + page);
+        cpu.pc = base;
+        require(run_once(executor, memory, generation, cpu).event ==
+            ::uml::cpu::EngineEvent::system_call);
+    }
+    const auto end = std::chrono::steady_clock::now();
+    const auto diagnostics = executor.cache_validation_diagnostics();
+    if (reuse) {
+        require(diagnostics.translations == 1);
+        require(diagnostics.validation_hits == iterations);
+    } else {
+        require(diagnostics.translations == iterations + 1U);
+        require(diagnostics.validation_attempts == 0);
+    }
+    return {
+        .elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(end - start),
+        .diagnostics = diagnostics,
+    };
 }
 
-void stale_sequence_control_reports_avoided_translation_work()
-{
-	const auto reused = repeated_unrelated_changes(true, 8109, 0xac'0000);
-	const auto control = repeated_unrelated_changes(false, 8110, 0xb0'0000);
-	std::fprintf(stderr,
-		"JIT exact cache validation: reused=%llu ns/%llu translations "
-		"control=%llu ns/%llu translations\n",
-		static_cast<unsigned long long>(reused.elapsed.count()),
-		static_cast<unsigned long long>(reused.diagnostics.translations),
-		static_cast<unsigned long long>(control.elapsed.count()),
-		static_cast<unsigned long long>(control.diagnostics.translations));
+void stale_sequence_control_reports_avoided_translation_work() {
+    const auto reused = repeated_unrelated_changes(true, 8109, 0xac'0000);
+    const auto control = repeated_unrelated_changes(false, 8110, 0xb0'0000);
+    std::fprintf(stderr,
+        "JIT exact cache validation: reused=%llu ns/%llu translations "
+        "control=%llu ns/%llu translations\n",
+        static_cast<unsigned long long>(reused.elapsed.count()),
+        static_cast<unsigned long long>(reused.diagnostics.translations),
+        static_cast<unsigned long long>(control.elapsed.count()),
+        static_cast<unsigned long long>(control.diagnostics.translations));
 }
 
 /* An executor's cache is a bounded working set. Fill half of its configured
  * entry population and require it to remain useful on a second pass.
  */
-void private_cache_retains_its_bounded_working_set()
-{
-	constexpr unsigned long generation = 8111;
-	constexpr std::uint64_t base = 0x100'0000;
-	const auto geometry = arm64::jit_cache_geometry();
-	require(geometry.total_bytes() <=
-		arm64::default_jit_cache_budget_per_executor);
-	/* Consecutive two-instruction blocks vary PC in eight-byte steps, so this
+void private_cache_retains_its_bounded_working_set() {
+    constexpr unsigned long generation = 8111;
+    constexpr std::uint64_t base = 0x100'0000;
+    const auto geometry = arm64::jit_cache_geometry();
+    require(geometry.total_bytes() <= arm64::default_jit_cache_budget_per_executor);
+    /* Consecutive two-instruction blocks vary PC in eight-byte steps, so this
 	 * pattern exercises one eighth of the low-bit-indexed sets before the
 	 * higher-bit mix changes. Fill all four ways of that effective set range.
 	 */
-	const auto blocks = std::min<std::size_t>(
-		geometry.cache_sets * arm64::cache_ways / 8U, 16384U);
-	const auto pages =
-		blocks * 8U / DARWIN_UML_GUEST_PAGE_SIZE;
-	require(blocks != 0 &&
-		blocks * 8U % DARWIN_UML_GUEST_PAGE_SIZE == 0);
+    const auto blocks = std::min<std::size_t>(geometry.cache_sets * arm64::cache_ways / 8U, 16384U);
+    const auto pages = blocks * 8U / DARWIN_UML_GUEST_PAGE_SIZE;
+    require(blocks != 0 && blocks * 8U % DARWIN_UML_GUEST_PAGE_SIZE == 0);
 
-	JitBacking backing{pages};
-	for (std::size_t block = 0; block < blocks; ++block) {
-		backing.put32(block * 8U,
-			move_immediate(0, static_cast<unsigned>(block & 0xffffU)));
-		backing.put32(block * 8U + 4U, system_call);
-	}
-	JitMapping mapping{generation, base, backing, pages};
-	JitExecutor executor{::uml::cpu::EngineConfiguration{}};
-	StaticGuestMemory memory;
-	arm64::CpuState cpu{};
+    JitBacking backing{pages};
+    for (std::size_t block = 0; block < blocks; ++block) {
+        backing.put32(block * 8U, move_immediate(0, static_cast<unsigned>(block & 0xffffU)));
+        backing.put32(block * 8U + 4U, system_call);
+    }
+    JitMapping mapping{generation, base, backing, pages};
+    JitExecutor executor{::uml::cpu::EngineConfiguration{}};
+    StaticGuestMemory memory;
+    arm64::CpuState cpu{};
 
-	for (std::size_t block = 0; block < blocks; ++block) {
-		cpu.pc = base + block * 8U;
-		const auto run = run_once(executor, memory, generation, cpu);
-		require(run.event == ::uml::cpu::EngineEvent::system_call);
-	}
-	const auto filled = executor.cache_validation_diagnostics().translations;
-	require(filled == blocks);
+    for (std::size_t block = 0; block < blocks; ++block) {
+        cpu.pc = base + block * 8U;
+        const auto run = run_once(executor, memory, generation, cpu);
+        require(run.event == ::uml::cpu::EngineEvent::system_call);
+    }
+    const auto filled = executor.cache_validation_diagnostics().translations;
+    require(filled == blocks);
 
-	for (std::size_t block = 0; block < blocks; ++block) {
-		cpu.pc = base + block * 8U;
-		const auto run = run_once(executor, memory, generation, cpu);
-		require(run.event == ::uml::cpu::EngineEvent::system_call);
-	}
-	const auto retranslated =
-		executor.cache_validation_diagnostics().translations - filled;
-	std::fprintf(stderr,
-		"JIT private cache capacity: %zu blocks filled, %llu retranslated "
-		"on the second pass\n",
-		blocks, static_cast<unsigned long long>(retranslated));
-	/* Set-associative collisions evict a small tail. The former capacity
+    for (std::size_t block = 0; block < blocks; ++block) {
+        cpu.pc = base + block * 8U;
+        const auto run = run_once(executor, memory, generation, cpu);
+        require(run.event == ::uml::cpu::EngineEvent::system_call);
+    }
+    const auto retranslated = executor.cache_validation_diagnostics().translations - filled;
+    std::fprintf(stderr,
+        "JIT private cache capacity: %zu blocks filled, %llu retranslated "
+        "on the second pass\n",
+        blocks, static_cast<unsigned long long>(retranslated));
+    /* Set-associative collisions evict a small tail. The former capacity
 	 * would have evicted essentially all of it, and an arena reset would
 	 * too, so this bound covers both regressions.
 	 */
-	require(retranslated * 50U < blocks);
+    require(retranslated * 50U < blocks);
 }
 
-void geometry_stays_inside_representative_budgets()
-{
-	constexpr std::size_t gib = std::size_t{1024} * 1024U * 1024U;
-	constexpr std::array guest_sizes{4U * gib, 8U * gib, 16U * gib};
-	std::optional<arm64::JitCacheGeometry> expected_geometry;
-	for (const auto guest_bytes : guest_sizes) {
-		const auto whole_process_budget = guest_bytes / 2U;
-		const auto geometry =
-			arm64::derive_jit_cache_geometry(whole_process_budget, 10);
-		require(geometry.total_bytes() <=
-			arm64::default_jit_cache_budget_per_executor);
-		require(geometry.total_bytes() * 10U <= whole_process_budget);
-		if (whole_process_budget >=
-			10U * arm64::default_jit_cache_budget_per_executor) {
-			if (expected_geometry)
-				require(geometry == *expected_geometry);
-			else
-				expected_geometry = geometry;
-		}
-	}
+void geometry_stays_inside_representative_budgets() {
+    constexpr std::size_t gib = std::size_t{1024} * 1024U * 1024U;
+    constexpr std::array guest_sizes{4U * gib, 8U * gib, 16U * gib};
+    std::optional<arm64::JitCacheGeometry> expected_geometry;
+    for (const auto guest_bytes : guest_sizes) {
+        const auto whole_process_budget = guest_bytes / 2U;
+        const auto geometry = arm64::derive_jit_cache_geometry(whole_process_budget, 10);
+        require(geometry.total_bytes() <= arm64::default_jit_cache_budget_per_executor);
+        require(geometry.total_bytes() * 10U <= whole_process_budget);
+        if (whole_process_budget >= 10U * arm64::default_jit_cache_budget_per_executor) {
+            if (expected_geometry)
+                require(geometry == *expected_geometry);
+            else
+                expected_geometry = geometry;
+        }
+    }
 }
 
-void native_translation_preserves_fault_prefixes()
-{
-	constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
-	constexpr unsigned long generation = 19'701U;
-	constexpr std::uint64_t base = 0x410'0000U;
-	JitBacking backing{2};
-	backing.put32(0, move_immediate(0, 19));
-	backing.put32(4, system_call);
-	backing.put32(64, move_immediate(0, 23));
-	backing.put32(68, 0xf900'0022U); // str x2, [x1]
-	backing.put32(72, system_call);
-	backing.put32(128, move_immediate(0, 29));
-	backing.put32(132, 0U); // UDF: the faulting instruction does not retire.
-	backing.put32(page - 4U, move_immediate(0, 31));
-	JitMapping mapping{generation, base, backing, 1};
-	JitExecutor executor{::uml::cpu::EngineConfiguration{}};
-	StaticGuestMemory memory;
-	arm64::CpuState cpu{};
-	cpu.pc = base;
-	auto run = run_once(executor, memory, generation, cpu);
-	require(run.event == ::uml::cpu::EngineEvent::system_call);
-	require(run.executed == 2 && cpu.registers[0] == 19);
-	require(executor.cache_validation_diagnostics().translations == 1);
-	const auto translated = executor.cache_validation_diagnostics();
-	cpu.pc = base;
-	run = run_once(executor, memory, generation, cpu);
-	require(run.event == ::uml::cpu::EngineEvent::system_call);
-	require(executor.cache_validation_diagnostics().translations ==
-		translated.translations);
+void native_translation_preserves_fault_prefixes() {
+    constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
+    constexpr unsigned long generation = 19'701U;
+    constexpr std::uint64_t base = 0x410'0000U;
+    JitBacking backing{2};
+    backing.put32(0, move_immediate(0, 19));
+    backing.put32(4, system_call);
+    backing.put32(64, move_immediate(0, 23));
+    backing.put32(68, 0xf900'0022U); // str x2, [x1]
+    backing.put32(72, system_call);
+    backing.put32(128, move_immediate(0, 29));
+    backing.put32(132, 0U); // UDF: the faulting instruction does not retire.
+    backing.put32(page - 4U, move_immediate(0, 31));
+    JitMapping mapping{generation, base, backing, 1};
+    JitExecutor executor{::uml::cpu::EngineConfiguration{}};
+    StaticGuestMemory memory;
+    arm64::CpuState cpu{};
+    cpu.pc = base;
+    auto run = run_once(executor, memory, generation, cpu);
+    require(run.event == ::uml::cpu::EngineEvent::system_call);
+    require(run.executed == 2 && cpu.registers[0] == 19);
+    require(executor.cache_validation_diagnostics().translations == 1);
+    const auto translated = executor.cache_validation_diagnostics();
+    cpu.pc = base;
+    run = run_once(executor, memory, generation, cpu);
+    require(run.event == ::uml::cpu::EngineEvent::system_call);
+    require(executor.cache_validation_diagnostics().translations == translated.translations);
 
-	cpu.pc = base + 64U;
-	cpu.registers[1] = base + page;
-	cpu.registers[2] = 0x1234U;
-	run = run_once(executor, memory, generation, cpu);
-	require(run.event == ::uml::cpu::EngineEvent::memory_fault);
-	require(run.executed == 1 && cpu.pc == base + 68U);
-	require(cpu.registers[0] == 23);
-	require(executor.fault_address() == base + page);
-	require(executor.fault_access() == uml::memory::Access::write);
-	require(backing.get64(page) == 0);
+    cpu.pc = base + 64U;
+    cpu.registers[1] = base + page;
+    cpu.registers[2] = 0x1234U;
+    run = run_once(executor, memory, generation, cpu);
+    require(run.event == ::uml::cpu::EngineEvent::memory_fault);
+    require(run.executed == 1 && cpu.pc == base + 68U);
+    require(cpu.registers[0] == 23);
+    require(executor.fault_address() == base + page);
+    require(executor.fault_access() == uml::memory::Access::write);
+    require(backing.get64(page) == 0);
 
-	cpu.pc = base + 128U;
-	run = run_once(executor, memory, generation, cpu);
-	require(run.event == ::uml::cpu::EngineEvent::illegal_instruction);
-	require(run.executed == 1 && cpu.pc == base + 132U);
-	require(cpu.registers[0] == 29);
+    cpu.pc = base + 128U;
+    run = run_once(executor, memory, generation, cpu);
+    require(run.event == ::uml::cpu::EngineEvent::illegal_instruction);
+    require(run.executed == 1 && cpu.pc == base + 132U);
+    require(cpu.registers[0] == 29);
 
-	// A speculative fetch of the next page must not suppress its valid prefix.
-	cpu.pc = base + page - 4U;
-	run = run_once(executor, memory, generation, cpu);
-	require(run.event == ::uml::cpu::EngineEvent::continued);
-	require(run.executed == 1 && cpu.pc == base + page);
-	require(cpu.registers[0] == 31);
-	run = run_once(executor, memory, generation, cpu);
-	require(run.event == ::uml::cpu::EngineEvent::memory_fault);
-	require(run.executed == 0);
-	require(executor.fault_access() == uml::memory::Access::execute);
+    // A speculative fetch of the next page must not suppress its valid prefix.
+    cpu.pc = base + page - 4U;
+    run = run_once(executor, memory, generation, cpu);
+    require(run.event == ::uml::cpu::EngineEvent::continued);
+    require(run.executed == 1 && cpu.pc == base + page);
+    require(cpu.registers[0] == 31);
+    run = run_once(executor, memory, generation, cpu);
+    require(run.event == ::uml::cpu::EngineEvent::memory_fault);
+    require(run.executed == 0);
+    require(executor.fault_access() == uml::memory::Access::execute);
 }
 
 /* Reserved operand encodings still end a unit before taking SIGILL. */
-void reserved_pointer_authentication_encodings_trap()
-{
-	constexpr unsigned long generation = 19'705U;
-	constexpr std::uint64_t base = 0x450'0000U;
-	constexpr std::array unavailable{
-		0xdac1'2020U, // PACIZA with reserved Rn
-		0xdac1'4400U, // XPACD with reserved Rn
-		0xd61f'0800U, // BRAAZ with reserved Rm
-		0xd69f'0bffU, // ERETAA at EL0
-	};
-	JitBacking backing{1};
-	for (std::size_t index = 0; index < unavailable.size(); ++index) {
-		backing.put32(index * 16U, move_immediate(9, 61));
-		backing.put32(index * 16U + 4U, unavailable[index]);
-		backing.put32(index * 16U + 8U, system_call);
-	}
-	constexpr std::array hints{
-		8U, 10U, 12U, 14U, 24U, 25U, 26U, 27U, 28U, 29U, 30U, 31U,
-		39U,
-	};
-	constexpr auto hint_offset = unavailable.size() * 16U;
-	for (std::size_t index = 0; index < hints.size(); ++index)
-		backing.put32(hint_offset + index * 4U,
-			0xd503'201fU | hints[index] << 5);
-	backing.put32(hint_offset + hints.size() * 4U, system_call);
-	JitMapping mapping{generation, base, backing, 1};
-	JitExecutor executor{::uml::cpu::EngineConfiguration{}};
-	StaticGuestMemory memory;
-	arm64::CpuState cpu{};
-	for (std::size_t index = 0; index < unavailable.size(); ++index) {
-		cpu.pc = base + index * 16U;
-		cpu.registers[0] = base;
-		cpu.registers[1] = base;
-		cpu.registers[9] = 0;
-		const auto prefix = run_once(executor, memory, generation, cpu);
-		require(prefix.event == ::uml::cpu::EngineEvent::continued);
-		require(prefix.executed == 1 && cpu.pc == base + index * 16U + 4U);
-		const auto run = run_once(executor, memory, generation, cpu);
-		require(run.event == ::uml::cpu::EngineEvent::illegal_instruction);
-		require(run.executed == 0 && cpu.pc == base + index * 16U + 4U);
-		require(cpu.registers[0] == base && cpu.registers[9] == 61);
-	}
-	/* PAC and AUT hints leave their register and stack operands alone. */
-	cpu.pc = base + hint_offset;
-	cpu.registers[16] = 0x0012'3456'789a'bcdeU;
-	cpu.registers[17] = base + 0x40U;
-	cpu.registers[30] = 0x0000'7fff'1234'5678U;
-	auto expected = cpu;
-	const auto run = run_once(executor, memory, generation, cpu);
-	require(run.event == ::uml::cpu::EngineEvent::system_call);
-	require(run.executed == hints.size() + 1U);
-	require(cpu.registers == expected.registers && cpu.sp == expected.sp);
+void reserved_pointer_authentication_encodings_trap() {
+    constexpr unsigned long generation = 19'705U;
+    constexpr std::uint64_t base = 0x450'0000U;
+    constexpr std::array unavailable{
+        0xdac1'2020U, // PACIZA with reserved Rn
+        0xdac1'4400U, // XPACD with reserved Rn
+        0xd61f'0800U, // BRAAZ with reserved Rm
+        0xd69f'0bffU, // ERETAA at EL0
+    };
+    JitBacking backing{1};
+    for (std::size_t index = 0; index < unavailable.size(); ++index) {
+        backing.put32(index * 16U, move_immediate(9, 61));
+        backing.put32(index * 16U + 4U, unavailable[index]);
+        backing.put32(index * 16U + 8U, system_call);
+    }
+    constexpr std::array hints{
+        8U,
+        10U,
+        12U,
+        14U,
+        24U,
+        25U,
+        26U,
+        27U,
+        28U,
+        29U,
+        30U,
+        31U,
+        39U,
+    };
+    constexpr auto hint_offset = unavailable.size() * 16U;
+    for (std::size_t index = 0; index < hints.size(); ++index)
+        backing.put32(hint_offset + index * 4U, 0xd503'201fU | hints[index] << 5);
+    backing.put32(hint_offset + hints.size() * 4U, system_call);
+    JitMapping mapping{generation, base, backing, 1};
+    JitExecutor executor{::uml::cpu::EngineConfiguration{}};
+    StaticGuestMemory memory;
+    arm64::CpuState cpu{};
+    for (std::size_t index = 0; index < unavailable.size(); ++index) {
+        cpu.pc = base + index * 16U;
+        cpu.registers[0] = base;
+        cpu.registers[1] = base;
+        cpu.registers[9] = 0;
+        const auto prefix = run_once(executor, memory, generation, cpu);
+        require(prefix.event == ::uml::cpu::EngineEvent::continued);
+        require(prefix.executed == 1 && cpu.pc == base + index * 16U + 4U);
+        const auto run = run_once(executor, memory, generation, cpu);
+        require(run.event == ::uml::cpu::EngineEvent::illegal_instruction);
+        require(run.executed == 0 && cpu.pc == base + index * 16U + 4U);
+        require(cpu.registers[0] == base && cpu.registers[9] == 61);
+    }
+    /* PAC and AUT hints leave their register and stack operands alone. */
+    cpu.pc = base + hint_offset;
+    cpu.registers[16] = 0x0012'3456'789a'bcdeU;
+    cpu.registers[17] = base + 0x40U;
+    cpu.registers[30] = 0x0000'7fff'1234'5678U;
+    auto expected = cpu;
+    const auto run = run_once(executor, memory, generation, cpu);
+    require(run.event == ::uml::cpu::EngineEvent::system_call);
+    require(run.executed == hints.size() + 1U);
+    require(cpu.registers == expected.registers && cpu.sp == expected.sp);
 }
 
-void exclusive_and_system_blocks_are_translated()
-{
-	constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
-	constexpr unsigned long generation = 19'702U;
-	constexpr std::uint64_t base = 0x420'0000U;
-	JitBacking backing{2};
-	backing.put32(0, 0xc85f'7c23U); // ldxr x3, [x1]
-	backing.put32(4, system_call);
-	backing.put32(64, 0xd503'3fdfU); // isb
-	backing.put32(68, system_call);
-	backing.put64(page, 41);
-	JitMapping mapping{generation, base, backing, 2};
-	JitExecutor executor{::uml::cpu::EngineConfiguration{}};
-	StaticGuestMemory memory;
-	arm64::CpuState cpu{};
-	cpu.pc = base;
-	cpu.registers[1] = base + page;
-	auto run = run_once(executor, memory, generation, cpu);
-	require(run.executed == 1 && cpu.registers[3] == 41);
-	require(executor.cache_validation_diagnostics().translations != 0);
-	cpu.pc = base + 64U;
-	run = run_once(executor, memory, generation, cpu);
-	require(run.executed >= 1);
+void exclusive_and_system_blocks_are_translated() {
+    constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
+    constexpr unsigned long generation = 19'702U;
+    constexpr std::uint64_t base = 0x420'0000U;
+    JitBacking backing{2};
+    backing.put32(0, 0xc85f'7c23U); // ldxr x3, [x1]
+    backing.put32(4, system_call);
+    backing.put32(64, 0xd503'3fdfU); // isb
+    backing.put32(68, system_call);
+    backing.put64(page, 41);
+    JitMapping mapping{generation, base, backing, 2};
+    JitExecutor executor{::uml::cpu::EngineConfiguration{}};
+    StaticGuestMemory memory;
+    arm64::CpuState cpu{};
+    cpu.pc = base;
+    cpu.registers[1] = base + page;
+    auto run = run_once(executor, memory, generation, cpu);
+    require(run.executed == 1 && cpu.registers[3] == 41);
+    require(executor.cache_validation_diagnostics().translations != 0);
+    cpu.pc = base + 64U;
+    run = run_once(executor, memory, generation, cpu);
+    require(run.executed >= 1);
 }
 
 /* A dispatch is counted when it starts a translated block, and as reserved
  * when any vCPU holds a reservation at that moment, whether or not its block
  * stores: the share the step 0 measurement of the next backend reads. */
-void dispatches_count_the_reservation_held_at_their_start()
-{
-	constexpr unsigned long generation = 19'710U;
-	constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
-	constexpr std::uint64_t base = 0x480'0000U;
-	constexpr std::uint64_t plain = base;
-	constexpr std::uint64_t load_exclusive = base + 64U;
-	constexpr std::uint64_t clear = base + 128U;
-	JitBacking backing{2};
-	backing.put32(0, move_immediate(0, 1));
-	backing.put32(4, system_call);
-	backing.put32(64, 0xc85f'7c23U); // ldxr x3, [x1]
-	backing.put32(68, system_call);
-	backing.put32(128, 0xd503'3f5fU); // clrex
-	backing.put32(132, system_call);
-	backing.put64(page, 41);
-	JitMapping mapping{generation, base, backing, 2};
-	JitExecutor executor{::uml::cpu::EngineConfiguration{}};
-	StaticGuestMemory memory;
-	arm64::CpuState cpu{};
-	cpu.registers[1] = base + page;
-	const auto held = [] {
-		return jit_test::exclusive_monitor_state_for_testing()
-			.active_reservations;
-	};
-	/* The reservation lives as long as the run does, so one run holds all
+void dispatches_count_the_reservation_held_at_their_start() {
+    constexpr unsigned long generation = 19'710U;
+    constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
+    constexpr std::uint64_t base = 0x480'0000U;
+    constexpr std::uint64_t plain = base;
+    constexpr std::uint64_t load_exclusive = base + 64U;
+    constexpr std::uint64_t clear = base + 128U;
+    JitBacking backing{2};
+    backing.put32(0, move_immediate(0, 1));
+    backing.put32(4, system_call);
+    backing.put32(64, 0xc85f'7c23U); // ldxr x3, [x1]
+    backing.put32(68, system_call);
+    backing.put32(128, 0xd503'3f5fU); // clrex
+    backing.put32(132, system_call);
+    backing.put64(page, 41);
+    JitMapping mapping{generation, base, backing, 2};
+    JitExecutor executor{::uml::cpu::EngineConfiguration{}};
+    StaticGuestMemory memory;
+    arm64::CpuState cpu{};
+    cpu.registers[1] = base + page;
+    const auto held = [] {
+        return jit_test::exclusive_monitor_state_for_testing().active_reservations;
+    };
+    /* The reservation lives as long as the run does, so one run holds all
 	 * the dispatches. */
-	const auto dispatch = [&](std::uint64_t pc) {
-		cpu.pc = pc;
-		std::size_t executed = 0;
-		const auto event =
-			executor.run_block(cpu, memory, generation, executed);
-		require(event == ::uml::cpu::EngineEvent::system_call ||
-			event == ::uml::cpu::EngineEvent::continued);
-		return executed;
-	};
-	require(held() == 0);
-	require(executor.begin_execution(generation, base));
+    const auto dispatch = [&](std::uint64_t pc) {
+        cpu.pc = pc;
+        std::size_t executed = 0;
+        const auto event = executor.run_block(cpu, memory, generation, executed);
+        require(event == ::uml::cpu::EngineEvent::system_call ||
+            event == ::uml::cpu::EngineEvent::continued);
+        return executed;
+    };
+    require(held() == 0);
+    require(executor.begin_execution(generation, base));
 
-	require(dispatch(plain) == 2);
-	auto diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.dispatches == 1);
-	require(diagnostics.reserved_dispatches == 0);
+    require(dispatch(plain) == 2);
+    auto diagnostics = executor.cache_validation_diagnostics();
+    require(diagnostics.dispatches == 1);
+    require(diagnostics.reserved_dispatches == 0);
 
-	/* The load-exclusive's own dispatch starts before it holds anything. */
-	require(dispatch(load_exclusive) == 1);
-	require(held() == 1);
-	diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.dispatches == 2);
-	require(diagnostics.reserved_dispatches == 0);
+    /* The load-exclusive's own dispatch starts before it holds anything. */
+    require(dispatch(load_exclusive) == 1);
+    require(held() == 1);
+    diagnostics = executor.cache_validation_diagnostics();
+    require(diagnostics.dispatches == 2);
+    require(diagnostics.reserved_dispatches == 0);
 
-	/* A block that never stores counts as well. */
-	require(dispatch(plain) == 2);
-	require(dispatch(plain) == 2);
-	diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.dispatches == 4);
-	require(diagnostics.reserved_dispatches == 2);
+    /* A block that never stores counts as well. */
+    require(dispatch(plain) == 2);
+    require(dispatch(plain) == 2);
+    diagnostics = executor.cache_validation_diagnostics();
+    require(diagnostics.dispatches == 4);
+    require(diagnostics.reserved_dispatches == 2);
 
-	/* The CLREX starts under the reservation and ends it. */
-	require(dispatch(clear) == 1);
-	require(held() == 0);
-	require(dispatch(plain) == 2);
-	diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.dispatches == 6);
-	require(diagnostics.reserved_dispatches == 3);
-	executor.end_execution();
-	require(held() == 0);
+    /* The CLREX starts under the reservation and ends it. */
+    require(dispatch(clear) == 1);
+    require(held() == 0);
+    require(dispatch(plain) == 2);
+    diagnostics = executor.cache_validation_diagnostics();
+    require(diagnostics.dispatches == 6);
+    require(diagnostics.reserved_dispatches == 3);
+    executor.end_execution();
+    require(held() == 0);
 }
 
-[[nodiscard]] std::size_t dispatch_once(JitExecutor &executor,
-	StaticGuestMemory &memory, unsigned long generation,
-	arm64::CpuState &cpu, ::uml::cpu::EngineEvent expected)
-{
-	std::size_t executed = 0;
-	const auto event = executor.run_block(cpu, memory, generation, executed);
-	if (event != expected)
-		std::fprintf(stderr, "single dispatch at %#llx event %d expected %d retired %zu fpcr %#x\n",
-			     static_cast<unsigned long long>(cpu.pc), int(event),
-			     int(expected), executed, cpu.fpcr);
-	require(event == expected);
-	return executed;
+[[nodiscard]] std::size_t dispatch_once(JitExecutor& executor, StaticGuestMemory& memory,
+    unsigned long generation, arm64::CpuState& cpu, ::uml::cpu::EngineEvent expected) {
+    std::size_t executed = 0;
+    const auto event = executor.run_block(cpu, memory, generation, executed);
+    if (event != expected)
+        std::fprintf(stderr, "single dispatch at %#llx event %d expected %d retired %zu fpcr %#x\n",
+            static_cast<unsigned long long>(cpu.pc), int(event), int(expected), executed, cpu.fpcr);
+    require(event == expected);
+    return executed;
 }
 
 /* A dispatch that runs translated code counts once on every path that does:
@@ -1125,309 +1077,286 @@ void dispatches_count_the_reservation_held_at_their_start()
  * runs alone counts as a block does, and its reservation sample is the one
  * taken when it was ready to run. The sequence is the review's: LDXR, MSR
  * FPCR enabling the invalid-operation trap, FADD, MOV, SVC. */
-void single_instruction_dispatches_are_counted_once()
-{
-	constexpr unsigned long generation = 19'711U;
-	constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
-	constexpr std::uint64_t base = 0x490'0000U;
-	using Event = ::uml::cpu::EngineEvent;
-	JitBacking backing{2};
-	backing.put32(0, 0xc85f'7c23U); // ldxr x3, [x1]
-	backing.put32(4, 0xd51b'4402U); // msr fpcr, x2
-	backing.put32(8, 0x1e62'2820U); // fadd d0, d1, d2
-	backing.put32(12, move_immediate(4, 1));
-	backing.put32(16, system_call);
-	backing.put64(page, 41);
-	JitMapping mapping{generation, base, backing, 2};
-	const auto held = [] {
-		return jit_test::exclusive_monitor_state_for_testing()
-			.active_reservations;
-	};
-	{
-		JitExecutor executor{::uml::cpu::EngineConfiguration{}};
-		StaticGuestMemory memory;
-		arm64::CpuState cpu{};
-		cpu.pc = base;
-		cpu.registers[1] = base + page;
-		cpu.registers[2] = 0x100U; // FPCR.IOE
-		require(held() == 0);
-		require(executor.begin_execution(generation, base));
-		const std::array<std::pair<std::uint64_t, std::uint64_t>, 5> after{{
-			{1, 0}, {2, 1}, {3, 2}, {4, 3}, {5, 4}}};
-		for (std::size_t step = 0; step < after.size(); ++step) {
-			require(dispatch_once(executor, memory, generation, cpu,
-				step + 1U < after.size() ? Event::continued
-							 : Event::system_call) == 1);
-			const auto diagnostics =
-				executor.cache_validation_diagnostics();
-			require(diagnostics.dispatches == after[step].first);
-			require(diagnostics.reserved_dispatches ==
-				after[step].second);
-			if (step == 0)
-				require(held() == 1);
-		}
-		require(cpu.registers[4] == 1 && cpu.registers[3] == 41);
-		executor.end_execution();
-		require(held() == 0);
-	}
-	/* A single step: every instruction is a dispatch. */
-	{
-		JitExecutor executor{::uml::cpu::EngineConfiguration{}};
-		StaticGuestMemory memory;
-		arm64::CpuState cpu{};
-		cpu.pc = base + 12U;
-		executor.set_single_step(true);
-		require(executor.begin_execution(generation, base));
-		require(dispatch_once(executor, memory, generation, cpu,
-			Event::continued) == 1);
-		require(dispatch_once(executor, memory, generation, cpu,
-			Event::system_call) == 1);
-		executor.end_execution();
-		const auto diagnostics = executor.cache_validation_diagnostics();
-		require(diagnostics.dispatches == 2);
-		require(diagnostics.reserved_dispatches == 0);
-		require(cpu.registers[4] == 1);
-	}
+void single_instruction_dispatches_are_counted_once() {
+    constexpr unsigned long generation = 19'711U;
+    constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
+    constexpr std::uint64_t base = 0x490'0000U;
+    using Event = ::uml::cpu::EngineEvent;
+    JitBacking backing{2};
+    backing.put32(0, 0xc85f'7c23U); // ldxr x3, [x1]
+    backing.put32(4, 0xd51b'4402U); // msr fpcr, x2
+    backing.put32(8, 0x1e62'2820U); // fadd d0, d1, d2
+    backing.put32(12, move_immediate(4, 1));
+    backing.put32(16, system_call);
+    backing.put64(page, 41);
+    JitMapping mapping{generation, base, backing, 2};
+    const auto held = [] {
+        return jit_test::exclusive_monitor_state_for_testing().active_reservations;
+    };
+    {
+        JitExecutor executor{::uml::cpu::EngineConfiguration{}};
+        StaticGuestMemory memory;
+        arm64::CpuState cpu{};
+        cpu.pc = base;
+        cpu.registers[1] = base + page;
+        cpu.registers[2] = 0x100U; // FPCR.IOE
+        require(held() == 0);
+        require(executor.begin_execution(generation, base));
+        const std::array<std::pair<std::uint64_t, std::uint64_t>, 5> after{
+            {{1, 0}, {2, 1}, {3, 2}, {4, 3}, {5, 4}}};
+        for (std::size_t step = 0; step < after.size(); ++step) {
+            require(dispatch_once(executor, memory, generation, cpu,
+                        step + 1U < after.size() ? Event::continued : Event::system_call) == 1);
+            const auto diagnostics = executor.cache_validation_diagnostics();
+            require(diagnostics.dispatches == after[step].first);
+            require(diagnostics.reserved_dispatches == after[step].second);
+            if (step == 0)
+                require(held() == 1);
+        }
+        require(cpu.registers[4] == 1 && cpu.registers[3] == 41);
+        executor.end_execution();
+        require(held() == 0);
+    }
+    /* A single step: every instruction is a dispatch. */
+    {
+        JitExecutor executor{::uml::cpu::EngineConfiguration{}};
+        StaticGuestMemory memory;
+        arm64::CpuState cpu{};
+        cpu.pc = base + 12U;
+        executor.set_single_step(true);
+        require(executor.begin_execution(generation, base));
+        require(dispatch_once(executor, memory, generation, cpu, Event::continued) == 1);
+        require(dispatch_once(executor, memory, generation, cpu, Event::system_call) == 1);
+        executor.end_execution();
+        const auto diagnostics = executor.cache_validation_diagnostics();
+        require(diagnostics.dispatches == 2);
+        require(diagnostics.reserved_dispatches == 0);
+        require(cpu.registers[4] == 1);
+    }
 }
 
 /* The AArch32 entry's one-instruction paths: a single step, and an entry in
  * the middle of an IT block, which no block translation serves. */
-void aarch32_single_instruction_dispatches_are_counted_once()
-{
-	constexpr unsigned long generation = 19'712U;
-	constexpr std::uint32_t base = 0x4a0'0000U;
-	JitBacking backing{1};
-	backing.put32(0, 0xe280'0001U);  // add r0, r0, #1
-	backing.put32(4, 0xe280'000aU);  // add r0, r0, #10
-	backing.put32(8, 0xef00'0000U);  // svc #0
-	const std::uint16_t thumb_move = 0x2005U; // movs r0, #5
-	backing.put(0x100, std::as_bytes(std::span{&thumb_move, 1}));
-	JitMapping mapping{generation, base, backing, 1};
-	StaticGuestMemory memory;
-	const auto step = [&](JitExecutor &executor, arm64::CpuState &cpu) {
-		require(executor.begin_execution(generation, cpu.pc));
-		std::size_t executed = 0;
-		const auto event = executor.run_a32_block(
-			cpu, memory, generation, executed);
-		executor.end_execution();
-		require(executed == 1);
-		return event;
-	};
-	{
-		JitExecutor executor{::uml::cpu::EngineConfiguration{}};
-		executor.set_single_step(true);
-		arm64::CpuState cpu{};
-		cpu.a32 = 1;
-		cpu.pc = arm64::aarch32::a32_key(base);
-		require(step(executor, cpu) == ::uml::cpu::EngineEvent::continued);
-		require(step(executor, cpu) == ::uml::cpu::EngineEvent::continued);
-		require(step(executor, cpu) ==
-			::uml::cpu::EngineEvent::system_call);
-		require(cpu.registers[0] == 11);
-		const auto diagnostics = executor.cache_validation_diagnostics();
-		require(diagnostics.dispatches == 3);
-		require(diagnostics.reserved_dispatches == 0);
-	}
-	{
-		JitExecutor executor{::uml::cpu::EngineConfiguration{}};
-		arm64::CpuState cpu{};
-		cpu.a32 = 1;
-		cpu.a32_itstate = 0xe8; // the last instruction of an IT AL block
-		cpu.pc = arm64::aarch32::t32_key(base + 0x100U);
-		require(step(executor, cpu) == ::uml::cpu::EngineEvent::continued);
-		require(cpu.registers[0] == 5 && cpu.a32_itstate == 0);
-		const auto diagnostics = executor.cache_validation_diagnostics();
-		require(diagnostics.dispatches == 1);
-		require(diagnostics.reserved_dispatches == 0);
-	}
+void aarch32_single_instruction_dispatches_are_counted_once() {
+    constexpr unsigned long generation = 19'712U;
+    constexpr std::uint32_t base = 0x4a0'0000U;
+    JitBacking backing{1};
+    backing.put32(0, 0xe280'0001U);  // add r0, r0, #1
+    backing.put32(4, 0xe280'000aU);  // add r0, r0, #10
+    backing.put32(8, 0xef00'0000U);  // svc #0
+    const std::uint16_t thumb_move = 0x2005U; // movs r0, #5
+    backing.put(0x100, std::as_bytes(std::span{&thumb_move, 1}));
+    JitMapping mapping{generation, base, backing, 1};
+    StaticGuestMemory memory;
+    const auto step = [&](JitExecutor& executor, arm64::CpuState& cpu) {
+        require(executor.begin_execution(generation, cpu.pc));
+        std::size_t executed = 0;
+        const auto event = executor.run_a32_block(cpu, memory, generation, executed);
+        executor.end_execution();
+        require(executed == 1);
+        return event;
+    };
+    {
+        JitExecutor executor{::uml::cpu::EngineConfiguration{}};
+        executor.set_single_step(true);
+        arm64::CpuState cpu{};
+        cpu.a32 = 1;
+        cpu.pc = arm64::aarch32::a32_key(base);
+        require(step(executor, cpu) == ::uml::cpu::EngineEvent::continued);
+        require(step(executor, cpu) == ::uml::cpu::EngineEvent::continued);
+        require(step(executor, cpu) == ::uml::cpu::EngineEvent::system_call);
+        require(cpu.registers[0] == 11);
+        const auto diagnostics = executor.cache_validation_diagnostics();
+        require(diagnostics.dispatches == 3);
+        require(diagnostics.reserved_dispatches == 0);
+    }
+    {
+        JitExecutor executor{::uml::cpu::EngineConfiguration{}};
+        arm64::CpuState cpu{};
+        cpu.a32 = 1;
+        cpu.a32_itstate = 0xe8; // the last instruction of an IT AL block
+        cpu.pc = arm64::aarch32::t32_key(base + 0x100U);
+        require(step(executor, cpu) == ::uml::cpu::EngineEvent::continued);
+        require(cpu.registers[0] == 5 && cpu.a32_itstate == 0);
+        const auto diagnostics = executor.cache_validation_diagnostics();
+        require(diagnostics.dispatches == 1);
+        require(diagnostics.reserved_dispatches == 0);
+    }
 }
 
 /* A reservation is the process's, not the executing vCPU's: one vCPU holds
  * one across another executor's dispatches, which count it, in both
  * instruction sets, and a dispatch whose tracked variant cannot be made falls
  * back to one instruction without counting twice. */
-void a_peer_reservation_counts_for_the_other_executors_dispatches()
-{
-	constexpr unsigned long generation = 19'713U;
-	constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
-	constexpr std::uint64_t base = 0x4b0'0000U;
-	using Event = ::uml::cpu::EngineEvent;
-	JitBacking backing{2};
-	backing.put32(0, 0xc85f'7c23U); // ldxr x3, [x1]
-	backing.put32(4, system_call);
-	backing.put32(64, move_immediate(0, 1));
-	backing.put32(68, system_call);
-	backing.put32(128, 0xf900'0020U); // str x0, [x1]
-	backing.put32(132, system_call);
-	backing.put32(192, 0xe280'0001U); // add r0, r0, #1 (A32)
-	backing.put32(196, 0xef00'0000U); // svc #0 (A32)
-	backing.put64(page, 41);
-	JitMapping mapping{generation, base, backing, 2};
-	const auto held = [] {
-		return jit_test::exclusive_monitor_state_for_testing()
-			.active_reservations;
-	};
-	/* The budget admits two executors. The peer keeps no saved words, so it
+void a_peer_reservation_counts_for_the_other_executors_dispatches() {
+    constexpr unsigned long generation = 19'713U;
+    constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
+    constexpr std::uint64_t base = 0x4b0'0000U;
+    using Event = ::uml::cpu::EngineEvent;
+    JitBacking backing{2};
+    backing.put32(0, 0xc85f'7c23U); // ldxr x3, [x1]
+    backing.put32(4, system_call);
+    backing.put32(64, move_immediate(0, 1));
+    backing.put32(68, system_call);
+    backing.put32(128, 0xf900'0020U); // str x0, [x1]
+    backing.put32(132, system_call);
+    backing.put32(192, 0xe280'0001U); // add r0, r0, #1 (A32)
+    backing.put32(196, 0xef00'0000U); // svc #0 (A32)
+    backing.put64(page, 41);
+    JitMapping mapping{generation, base, backing, 2};
+    const auto held = [] {
+        return jit_test::exclusive_monitor_state_for_testing().active_reservations;
+    };
+    /* The budget admits two executors. The peer keeps no saved words, so it
 	 * cannot rebuild a block's tracked variant. */
-	JitExecutor holder{::uml::cpu::EngineConfiguration{}};
-	JitExecutor peer{
-		::uml::cpu::EngineConfiguration{},
-		JitExecutorDiagnosticsOptions{.saved_word_capacity = 0}};
-	StaticGuestMemory memory;
-	arm64::CpuState holder_cpu{};
-	arm64::CpuState peer_cpu{};
-	holder_cpu.pc = base;
-	holder_cpu.registers[1] = base + page;
-	require(held() == 0);
+    JitExecutor holder{::uml::cpu::EngineConfiguration{}};
+    JitExecutor peer{
+        ::uml::cpu::EngineConfiguration{}, JitExecutorDiagnosticsOptions{.saved_word_capacity = 0}};
+    StaticGuestMemory memory;
+    arm64::CpuState holder_cpu{};
+    arm64::CpuState peer_cpu{};
+    holder_cpu.pc = base;
+    holder_cpu.registers[1] = base + page;
+    require(held() == 0);
 
-	/* Nothing is held: the peer's dispatch is not reserved. */
-	require(peer.begin_execution(generation, base + 64U));
-	peer_cpu.pc = base + 64U;
-	require(dispatch_once(peer, memory, generation, peer_cpu,
-		Event::system_call) == 2);
-	peer.end_execution();
-	auto diagnostics = peer.cache_validation_diagnostics();
-	require(diagnostics.dispatches == 1);
-	require(diagnostics.reserved_dispatches == 0);
+    /* Nothing is held: the peer's dispatch is not reserved. */
+    require(peer.begin_execution(generation, base + 64U));
+    peer_cpu.pc = base + 64U;
+    require(dispatch_once(peer, memory, generation, peer_cpu, Event::system_call) == 2);
+    peer.end_execution();
+    auto diagnostics = peer.cache_validation_diagnostics();
+    require(diagnostics.dispatches == 1);
+    require(diagnostics.reserved_dispatches == 0);
 
-	require(holder.begin_execution(generation, base));
-	require(dispatch_once(holder, memory, generation, holder_cpu,
-		Event::continued) == 1);
-	require(held() == 1);
-	diagnostics = holder.cache_validation_diagnostics();
-	require(diagnostics.dispatches == 1);
-	require(diagnostics.reserved_dispatches == 0);
+    require(holder.begin_execution(generation, base));
+    require(dispatch_once(holder, memory, generation, holder_cpu, Event::continued) == 1);
+    require(held() == 1);
+    diagnostics = holder.cache_validation_diagnostics();
+    require(diagnostics.dispatches == 1);
+    require(diagnostics.reserved_dispatches == 0);
 
-	/* The peer's block does not store, and its vCPU holds nothing. */
-	require(peer.begin_execution(generation, base + 64U));
-	peer_cpu.pc = base + 64U;
-	require(dispatch_once(peer, memory, generation, peer_cpu,
-		Event::system_call) == 2);
-	peer.end_execution();
-	require(held() == 1);
-	diagnostics = peer.cache_validation_diagnostics();
-	require(diagnostics.dispatches == 2);
-	require(diagnostics.reserved_dispatches == 1);
+    /* The peer's block does not store, and its vCPU holds nothing. */
+    require(peer.begin_execution(generation, base + 64U));
+    peer_cpu.pc = base + 64U;
+    require(dispatch_once(peer, memory, generation, peer_cpu, Event::system_call) == 2);
+    peer.end_execution();
+    require(held() == 1);
+    diagnostics = peer.cache_validation_diagnostics();
+    require(diagnostics.dispatches == 2);
+    require(diagnostics.reserved_dispatches == 1);
 
-	/* So does an AArch32 dispatch. */
-	{
-		arm64::CpuState a32_cpu{};
-		a32_cpu.a32 = 1;
-		a32_cpu.pc = arm64::aarch32::a32_key(
-			static_cast<std::uint32_t>(base + 192U));
-		require(peer.begin_execution(generation, a32_cpu.pc));
-		std::size_t executed = 0;
-		require(peer.run_a32_block(a32_cpu, memory, generation,
-			executed) == Event::system_call);
-		peer.end_execution();
-		diagnostics = peer.cache_validation_diagnostics();
-		require(diagnostics.dispatches == 3);
-		require(diagnostics.reserved_dispatches == 2);
-	}
+    /* So does an AArch32 dispatch. */
+    {
+        arm64::CpuState a32_cpu{};
+        a32_cpu.a32 = 1;
+        a32_cpu.pc = arm64::aarch32::a32_key(static_cast<std::uint32_t>(base + 192U));
+        require(peer.begin_execution(generation, a32_cpu.pc));
+        std::size_t executed = 0;
+        require(peer.run_a32_block(a32_cpu, memory, generation, executed) == Event::system_call);
+        peer.end_execution();
+        diagnostics = peer.cache_validation_diagnostics();
+        require(diagnostics.dispatches == 3);
+        require(diagnostics.reserved_dispatches == 2);
+    }
 
-	/* v2 refetches the tracked unit without saved words and counts the
+    /* v2 refetches the tracked unit without saved words and counts the
 	 * whole store dispatch once while the peer's reservation is held. */
-	{
-		arm64::CpuState cpu{};
-		cpu.pc = base + 128U;
-		cpu.registers[1] = base + page + 8U;
-		require(peer.begin_execution(generation, cpu.pc));
-		require(dispatch_once(peer, memory, generation, cpu,
-			Event::system_call) == 2);
-		require(cpu.pc == base + 136U);
-		peer.end_execution();
-		diagnostics = peer.cache_validation_diagnostics();
-		require(diagnostics.dispatches == 4);
-		require(diagnostics.reserved_dispatches == 3);
-		require(diagnostics.v2_tracked_dispatches == 1);
-	}
+    {
+        arm64::CpuState cpu{};
+        cpu.pc = base + 128U;
+        cpu.registers[1] = base + page + 8U;
+        require(peer.begin_execution(generation, cpu.pc));
+        require(dispatch_once(peer, memory, generation, cpu, Event::system_call) == 2);
+        require(cpu.pc == base + 136U);
+        peer.end_execution();
+        diagnostics = peer.cache_validation_diagnostics();
+        require(diagnostics.dispatches == 4);
+        require(diagnostics.reserved_dispatches == 3);
+        require(diagnostics.v2_tracked_dispatches == 1);
+    }
 
-	holder.end_execution();
-	require(held() == 0);
-	diagnostics = holder.cache_validation_diagnostics();
-	require(diagnostics.dispatches == 1);
-	require(diagnostics.reserved_dispatches == 0);
+    holder.end_execution();
+    require(held() == 0);
+    diagnostics = holder.cache_validation_diagnostics();
+    require(diagnostics.dispatches == 1);
+    require(diagnostics.reserved_dispatches == 0);
 }
 
 /* The AArch32 entry stores what it translates the way the A64 one does: each
  * block is a translation, and one with a direct exit takes a link record. */
-void aarch32_blocks_are_counted_like_aarch64_ones()
-{
-	constexpr unsigned long generation = 19'706U;
-	constexpr std::uint32_t base = 0x460'0000U;
-	constexpr std::uint32_t target = base + 0x40U;
-	JitBacking backing{1};
-	backing.put32(0, 0xe280'0001U); // add r0, r0, #1
-	/* b target: the offset counts words from the PC, which reads eight
+void aarch32_blocks_are_counted_like_aarch64_ones() {
+    constexpr unsigned long generation = 19'706U;
+    constexpr std::uint32_t base = 0x460'0000U;
+    constexpr std::uint32_t target = base + 0x40U;
+    JitBacking backing{1};
+    backing.put32(0, 0xe280'0001U); // add r0, r0, #1
+    /* b target: the offset counts words from the PC, which reads eight
 	 * ahead of the branch. */
-	backing.put32(4, 0xea00'0000U |
-		((target - (base + 4U + 8U)) / 4U & 0x00ff'ffffU));
-	backing.put32(0x40, 0xe280'000aU); // add r0, r0, #10
-	backing.put32(0x44, 0xef00'0000U); // svc #0
-	JitMapping mapping{generation, base, backing, 1};
-	StaticGuestMemory memory;
-	const auto run_to_svc = [&](JitExecutor &executor) {
-		arm64::CpuState cpu{};
-		cpu.a32 = 1;
-		cpu.pc = arm64::aarch32::a32_key(base);
-		for (unsigned step = 0; step < 4; ++step) {
-			require(executor.begin_execution(generation, cpu.pc));
-			std::size_t executed = 0;
-			const auto event = executor.run_a32_block(
-				cpu, memory, generation, executed);
-			executor.end_execution();
-			if (event == ::uml::cpu::EngineEvent::system_call) {
-				require(cpu.registers[0] == 11);
-				return;
-			}
-			require(event == ::uml::cpu::EngineEvent::continued);
-		}
-		require(false);
-	};
-	JitExecutor executor{::uml::cpu::EngineConfiguration{}};
-	run_to_svc(executor);
-	const auto diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.translations == 2);
-	require(diagnostics.target_link_refusals == 0);
-	require(diagnostics.direct_link_table_high_water > 0);
-	/* Two blocks, the second translated after the first, so no chain. */
-	require(diagnostics.dispatches == 2);
-	require(diagnostics.reserved_dispatches == 0);
+    backing.put32(4, 0xea00'0000U | ((target - (base + 4U + 8U)) / 4U & 0x00ff'ffffU));
+    backing.put32(0x40, 0xe280'000aU); // add r0, r0, #10
+    backing.put32(0x44, 0xef00'0000U); // svc #0
+    JitMapping mapping{generation, base, backing, 1};
+    StaticGuestMemory memory;
+    const auto run_to_svc = [&](JitExecutor& executor) {
+        arm64::CpuState cpu{};
+        cpu.a32 = 1;
+        cpu.pc = arm64::aarch32::a32_key(base);
+        for (unsigned step = 0; step < 4; ++step) {
+            require(executor.begin_execution(generation, cpu.pc));
+            std::size_t executed = 0;
+            const auto event = executor.run_a32_block(cpu, memory, generation, executed);
+            executor.end_execution();
+            if (event == ::uml::cpu::EngineEvent::system_call) {
+                require(cpu.registers[0] == 11);
+                return;
+            }
+            require(event == ::uml::cpu::EngineEvent::continued);
+        }
+        require(false);
+    };
+    JitExecutor executor{::uml::cpu::EngineConfiguration{}};
+    run_to_svc(executor);
+    const auto diagnostics = executor.cache_validation_diagnostics();
+    require(diagnostics.translations == 2);
+    require(diagnostics.target_link_refusals == 0);
+    require(diagnostics.direct_link_table_high_water > 0);
+    /* Two blocks, the second translated after the first, so no chain. */
+    require(diagnostics.dispatches == 2);
+    require(diagnostics.reserved_dispatches == 0);
 }
 
 } // namespace
 
-int main()
-{
-	const uml::testing::RuntimeTestRoute runtime_route;
-	constexpr std::size_t mib = std::size_t{1024} * 1024U;
-	/* Two executors at their 256 MiB cap. */
-	require(arm64::set_jit_cache_budget(2U * 256U * mib, 2));
-	native_translation_preserves_fault_prefixes();
-	exclusive_and_system_blocks_are_translated();
-	dispatches_count_the_reservation_held_at_their_start();
-	single_instruction_dispatches_are_counted_once();
-	aarch32_single_instruction_dispatches_are_counted_once();
-	a_peer_reservation_counts_for_the_other_executors_dispatches();
-	reserved_pointer_authentication_encodings_trap();
-	aarch32_blocks_are_counted_like_aarch64_ones();
-	geometry_stays_inside_representative_budgets();
-	private_cache_retains_its_bounded_working_set();
-	unrelated_page_change_reuses_exact_block();
-	in_block_change_rejects_saved_words();
-	executable_permission_change_rejects_saved_block();
-	remapped_code_is_refetched_from_the_current_mapping();
-	cross_page_block_is_validated_completely();
-	aarch32_change_retires_only_the_blocks_it_touches(false);
-	aarch32_change_retires_only_the_blocks_it_touches(true);
-	colliding_modes_keep_independent_validation_sequences();
-	cache_replacement_keeps_validation_metadata_bounded();
-	arena_reset_discards_saved_validation_words();
-	full_saved_word_arena_runs_blocks_unvalidated();
-	validation_copies_are_reused_only_after_discard();
-	reuse_preserves_the_tail_for_a_different_length();
-	a_cache_reset_forgets_discarded_spans();
-	reordered_words_cannot_hide_behind_a_digest_collision();
-	stale_sequence_control_reports_avoided_translation_work();
-	return 0;
+int main() {
+    const uml::testing::RuntimeTestRoute runtime_route;
+    constexpr std::size_t mib = std::size_t{1024} * 1024U;
+    /* Two executors at their 256 MiB cap. */
+    require(arm64::set_jit_cache_budget(2U * 256U * mib, 2));
+    native_translation_preserves_fault_prefixes();
+    exclusive_and_system_blocks_are_translated();
+    dispatches_count_the_reservation_held_at_their_start();
+    single_instruction_dispatches_are_counted_once();
+    aarch32_single_instruction_dispatches_are_counted_once();
+    a_peer_reservation_counts_for_the_other_executors_dispatches();
+    reserved_pointer_authentication_encodings_trap();
+    aarch32_blocks_are_counted_like_aarch64_ones();
+    geometry_stays_inside_representative_budgets();
+    private_cache_retains_its_bounded_working_set();
+    unrelated_page_change_reuses_exact_block();
+    in_block_change_rejects_saved_words();
+    executable_permission_change_rejects_saved_block();
+    remapped_code_is_refetched_from_the_current_mapping();
+    cross_page_block_is_validated_completely();
+    aarch32_change_retires_only_the_blocks_it_touches(false);
+    aarch32_change_retires_only_the_blocks_it_touches(true);
+    colliding_modes_keep_independent_validation_sequences();
+    cache_replacement_keeps_validation_metadata_bounded();
+    arena_reset_discards_saved_validation_words();
+    full_saved_word_arena_runs_blocks_unvalidated();
+    validation_copies_are_reused_only_after_discard();
+    reuse_preserves_the_tail_for_a_different_length();
+    a_cache_reset_forgets_discarded_spans();
+    reordered_words_cannot_hide_behind_a_digest_collision();
+    stale_sequence_control_reports_avoided_translation_work();
+    return 0;
 }

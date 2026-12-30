@@ -86,8 +86,7 @@ void consecutive_frame_slots_use_one_pair_transfer() {
         v2::UnitBuilder unit{code_base, words.size()};
         v2::lower_unit(unit, words);
         require(unit.ok());
-        const auto pair = v2::encode::load_pair(
-            v2::scratch1, v2::scratch2, 31, v2::guest_slot(18));
+        const auto pair = v2::encode::load_pair(v2::scratch1, v2::scratch2, 31, v2::guest_slot(18));
         require(std::ranges::count(unit.words(), pair) == 2,
             "both the group and its cross-page path should load one frame pair");
         for (const auto offset : {0x100U, static_cast<unsigned>(page) - 2 * size}) {
@@ -100,7 +99,7 @@ void consecutive_frame_slots_use_one_pair_transfer() {
             const auto result = compare_case(words, cpu);
             require(result.v2.event == Event::system_call);
             const auto mask = size == 8U ? ~std::uint64_t{0} : 0xffff'ffffU;
-            const auto &regs = result.v2.cpu.registers;
+            const auto& regs = result.v2.cpu.registers;
             require(regs[24] == (cpu.registers[18] & mask));
             require(regs[25] == (cpu.registers[23] & mask));
             require(regs[29] == (cpu.registers[28] & mask));

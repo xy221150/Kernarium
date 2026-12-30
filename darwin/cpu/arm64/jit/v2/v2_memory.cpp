@@ -633,9 +633,8 @@ namespace {
  * always hold the full 64 bits, also after a narrow or signed load. */
 void emit_pair_transfer(UnitBuilder& unit, const MemoryForm& form, unsigned scaled) noexcept {
     const auto access = [&](unsigned first, unsigned second) {
-        unit.emit(0x2900'0000U | (form.vector ? 0x0400'0000U : 0U) |
-            (form.access & 0xc040'0000U) | ((scaled & 0x7fU) << 15U) | (second << 10U) |
-            (t0 << 5U) | first);
+        unit.emit(0x2900'0000U | (form.vector ? 0x0400'0000U : 0U) | (form.access & 0xc040'0000U) |
+            ((scaled & 0x7fU) << 15U) | (second << 10U) | (t0 << 5U) | first);
     };
     if (form.vector) {
         access(form.rt, form.rt2);

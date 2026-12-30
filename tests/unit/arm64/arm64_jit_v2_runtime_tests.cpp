@@ -2703,11 +2703,11 @@ void mops_probes_untagged_pages_but_writes_back_tagged_operands() {
             v2::MopsAdmission reason;
             std::uint64_t wrong_key = uml::memory::tlb_empty_key;
         };
-        for (const auto [reason, wrong_key] : {Probe{v2::MopsAdmission::source_miss},
-                 Probe{v2::MopsAdmission::destination_miss},
-                 Probe{v2::MopsAdmission::source_miss, other},
-                 Probe{v2::MopsAdmission::destination_miss, other},
-                 Probe{v2::MopsAdmission::crossing}, Probe{v2::MopsAdmission::resume}}) {
+        for (const auto [reason, wrong_key] :
+            {Probe{v2::MopsAdmission::source_miss}, Probe{v2::MopsAdmission::destination_miss},
+                Probe{v2::MopsAdmission::source_miss, other},
+                Probe{v2::MopsAdmission::destination_miss, other},
+                Probe{v2::MopsAdmission::crossing}, Probe{v2::MopsAdmission::resume}}) {
             const bool missing_read = reason == v2::MopsAdmission::source_miss;
             const bool missing_write = reason == v2::MopsAdmission::destination_miss;
             const bool crossing = reason == v2::MopsAdmission::crossing;
@@ -2728,7 +2728,8 @@ void mops_probes_untagged_pages_but_writes_back_tagged_operands() {
             if ((missing_read && !fill) || missing_write || crossing) {
                 require(mops_terminal.calls == 1 && mops_refill.calls == 0);
                 require(mops_terminal.reason == reason);
-                require(mops_terminal.registers == initial.registers && mops_terminal.sp == initial.sp);
+                require(
+                    mops_terminal.registers == initial.registers && mops_terminal.sp == initial.sp);
                 require(step.event == Event::memory_fault && step.retired == 2);
                 continue;
             }
@@ -2896,15 +2897,14 @@ void an_exclusive_run_whose_tlb_halves_differ_leaves_by_its_mismatch_exit() {
         };
         if (!row.different) {
             /* One host address: the run completed, and no exit was taken. */
-            const auto run = run_exclusive(run_once, [&](const OneAddressRun& seen) {
-                return a_lost_one_address_store(seen, start);
-            });
+            const auto run = run_exclusive(run_once,
+                [&](const OneAddressRun& seen) { return a_lost_one_address_store(seen, start); });
             require(!run.lost);
             const auto& seen = run.result;
             require(seen.terminal_calls == 0);
             require(seen.event == Event::continued && seen.retired == 3);
-            require(seen.cpu.registers[2] == one_address_read_start + 1U &&
-                seen.cpu.registers[4] == 0);
+            require(
+                seen.cpu.registers[2] == one_address_read_start + 1U && seen.cpu.registers[4] == 0);
             require(seen.read_page[slot] == one_address_read_start + 1U &&
                 seen.write_page[slot] == one_address_write_start);
             /* The whole state and both whole pages of the run that stored. */
@@ -3030,7 +3030,12 @@ void the_one_address_run_is_run_again_for_a_lost_store_and_nothing_else() {
     /* A store that is lost in every run is run exclusive_attempts times and is
      * still a loss. */
     runs = 0;
-    const auto never = run_exclusive([&] { ++runs; return lost; }, is_lost);
+    const auto never = run_exclusive(
+        [&] {
+            ++runs;
+            return lost;
+        },
+        is_lost);
     require(runs == exclusive_attempts && never.attempts == exclusive_attempts && never.lost);
 }
 

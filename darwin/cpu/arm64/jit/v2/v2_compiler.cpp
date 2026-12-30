@@ -103,7 +103,8 @@ using ::uml::cpu::HostCapabilities;
         if (row->form == forms::rdsvl || row->form == forms::addsvl || row->form == forms::addspl) {
             const auto kind =
                 row->form == forms::rdsvl ? SystemForm::Kind::svl_read : SystemForm::Kind::svl_add;
-            return Decoded{Kind::system, {}, SystemForm{kind, static_cast<std::uint8_t>(word & 31U)}};
+            return Decoded{
+                Kind::system, {}, SystemForm{kind, static_cast<std::uint8_t>(word & 31U)}};
         }
         if (jit::implements_sme_form(row->form))
             return Decoded{Kind::sme_terminal, {},
@@ -279,7 +280,7 @@ using ::uml::cpu::HostCapabilities;
     const auto plain = detail::plain_pauth_branch(word);
     if (plain != word)
         return Decoded{(plain & 0xffff'fc1fU) == 0xd63f'0000U ? Kind::branch_register_link
-                                                           : Kind::branch_register,
+                                                              : Kind::branch_register,
             {.rn = z}, nullptr, plain};
     /* BR, RET; BLR. */
     if ((word & 0xffff'fc1fU) == 0xd61f'0000U || (word & 0xffff'fc1fU) == 0xd65f'0000U)
