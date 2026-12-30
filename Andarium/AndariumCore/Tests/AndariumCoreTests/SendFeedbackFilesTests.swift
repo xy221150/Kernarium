@@ -56,10 +56,12 @@ struct SendFeedbackFilesTests {
     private let moment = Date(timeIntervalSince1970: 1_794_626_712)
 
     private func attachment(
-        _ kind: SendFeedbackAttachment.Kind, bytes: UInt64 = 1, path: String, inPlace: Bool = false, mailName: String? = nil
+        _ kind: SendFeedbackAttachment.Kind, bytes: UInt64 = 1, path: String, inPlace: Bool = false,
+        mailName: String? = nil
     ) -> SendFeedbackAttachment {
         SendFeedbackAttachment(
-            kind: kind, url: URL(fileURLWithPath: path), bytes: bytes, mailName: mailName, inPlace: inPlace, madeAt: moment)
+            kind: kind, url: URL(fileURLWithPath: path), bytes: bytes, mailName: mailName, inPlace: inPlace,
+            madeAt: moment)
     }
 
     private nonisolated final class Counter: @unchecked Sendable {
@@ -90,11 +92,13 @@ struct SendFeedbackFilesTests {
         set.add(attachment(.screenshot, path: "/staged/screenshot.png"))
         set.add(attachment(.file, path: "/Files/Screenshot.PNG", inPlace: true, mailName: "Screenshot-\(stamp).PNG"))
         set.add(attachment(.file, path: "/Other/screenshot.png", inPlace: true, mailName: "screenshot-\(stamp).png"))
-        set.add(attachment(.file, path: "/Other/SCREENSHOT-2.png", inPlace: true, mailName: "SCREENSHOT-\(stamp)-2.PNG"))
-        #expect(set.items.map(\.fileName) == [
-            "screenshot-\(stamp).png", "Screenshot-\(stamp)-2.PNG", "screenshot-\(stamp)-3.png",
-            "SCREENSHOT-\(stamp)-2-2.PNG",
-        ])
+        set.add(
+            attachment(.file, path: "/Other/SCREENSHOT-2.png", inPlace: true, mailName: "SCREENSHOT-\(stamp)-2.PNG"))
+        #expect(
+            set.items.map(\.fileName) == [
+                "screenshot-\(stamp).png", "Screenshot-\(stamp)-2.PNG", "screenshot-\(stamp)-3.png",
+                "SCREENSHOT-\(stamp)-2-2.PNG",
+            ])
         // The staged one keeps the name it was made with.
         #expect(set.items[0].mailName == nil)
         // A bug report that replaces the one there is not renamed after it.
@@ -107,7 +111,8 @@ struct SendFeedbackFilesTests {
     @Test func theListMapsEveryFileBeforeTheComposerIsGivenOneAndNamesTheOnesThatFailed() throws {
         let root = try scratch()
         defer { try? FileManager.default.removeItem(at: root) }
-        let a = root.appendingPathComponent("a.bin"), b = root.appendingPathComponent("b.bin"), c = root.appendingPathComponent("c.bin")
+        let a = root.appendingPathComponent("a.bin"), b = root.appendingPathComponent("b.bin"),
+            c = root.appendingPathComponent("c.bin")
         try Data([1, 2, 3]).write(to: a)
         try Data([4, 5]).write(to: b)
         try Data([6]).write(to: c)
@@ -153,7 +158,8 @@ struct SendFeedbackFilesTests {
     }
 
     @Test(arguments: [
-        "", "apk", "apks", "apk.txt", "myapk", "capk", "xapkm", "app.apk.zip", "app.apk.txt", "notes.apks.bak", "a.apkx",
+        "", "apk", "apks", "apk.txt", "myapk", "capk", "xapkm", "app.apk.zip", "app.apk.txt", "notes.apks.bak",
+        "a.apkx",
         "a.xapks", "photo.jpg", "archive.zip", "trace.tar.gz", "package.apk-backup", "apk-notes.md",
     ])
     func aNameThatOnlyContainsApkIsAnOrdinaryFile(name: String) {
@@ -200,25 +206,36 @@ struct SendFeedbackFilesTests {
     }
 
     @Test func aNameInChineseOrJapaneseReachesTheMailAsWritten() {
-        #expect(SendFeedbackFolder.safeName("\u{6D4B}\u{8BD5}\u{5E94}\u{7528}.apk") == "\u{6D4B}\u{8BD5}\u{5E94}\u{7528}.apk")
+        #expect(
+            SendFeedbackFolder.safeName("\u{6D4B}\u{8BD5}\u{5E94}\u{7528}.apk")
+                == "\u{6D4B}\u{8BD5}\u{5E94}\u{7528}.apk")
         #expect(SendFeedbackFolder.safeName("\u{30C6}\u{30B9}\u{30C8} (1).apk") == "\u{30C6}\u{30B9}\u{30C8} (1).apk")
         #expect(SendFeedbackFolder.safeName("\u{5E94}\u{7528}\u{1F4F1}.apk") == "\u{5E94}\u{7528}\u{1F4F1}.apk")
-        #expect(SendFeedbackFolder.safeName("\u{6D4B}\u{8BD5}/\u{5E94}\u{7528}.apk") == "\u{6D4B}\u{8BD5}_\u{5E94}\u{7528}.apk")
+        #expect(
+            SendFeedbackFolder.safeName("\u{6D4B}\u{8BD5}/\u{5E94}\u{7528}.apk")
+                == "\u{6D4B}\u{8BD5}_\u{5E94}\u{7528}.apk")
         // The mail's type follows the extension of such a name, and a name's number goes before it.
         var set = SendFeedbackAttachments()
         for _ in 0..<3 {
-            set.add(SendFeedbackAttachment(
-                kind: .file, url: URL(fileURLWithPath: "/Files/x.apk"), bytes: 1,
-                mailName: "\u{6D4B}\u{8BD5}\u{5E94}\u{7528}.apk", inPlace: true))
+            set.add(
+                SendFeedbackAttachment(
+                    kind: .file, url: URL(fileURLWithPath: "/Files/x.apk"), bytes: 1,
+                    mailName: "\u{6D4B}\u{8BD5}\u{5E94}\u{7528}.apk", inPlace: true))
         }
-        #expect(set.items.map(\.fileName) == ["\u{6D4B}\u{8BD5}\u{5E94}\u{7528}.apk", "\u{6D4B}\u{8BD5}\u{5E94}\u{7528}-2.apk", "\u{6D4B}\u{8BD5}\u{5E94}\u{7528}-3.apk"])
+        #expect(
+            set.items.map(\.fileName) == [
+                "\u{6D4B}\u{8BD5}\u{5E94}\u{7528}.apk", "\u{6D4B}\u{8BD5}\u{5E94}\u{7528}-2.apk",
+                "\u{6D4B}\u{8BD5}\u{5E94}\u{7528}-3.apk",
+            ])
         #expect(set.items[1].mimeType == "application/vnd.android.package-archive")
     }
 
     @Test func aLongNameInAnotherScriptFitsTheLimitsInCharactersAndInBytesWithItsExtension() throws {
         let long = String(repeating: "\u{6D4B}", count: 150) + ".apk"
         let name = SendFeedbackFolder.safeName(long)
-        #expect(name.hasSuffix(".apk") && name.count <= 100 && name.utf8.count <= 200, "\(name.count) characters, \(name.utf8.count) bytes")
+        #expect(
+            name.hasSuffix(".apk") && name.count <= 100 && name.utf8.count <= 200,
+            "\(name.count) characters, \(name.utf8.count) bytes")
         #expect(name.hasPrefix("\u{6D4B}\u{6D4B}"))
         let numbered = SendFeedbackNames.numbered(name, 12)
         #expect(numbered.hasSuffix("-12.apk") && numbered.count <= 100 && numbered.utf8.count <= 200)
@@ -260,13 +277,18 @@ struct SendFeedbackFilesTests {
 
     @Test func aNumberedNameStaysInsideTheLimitAndTwoLongNamesStayTwo() {
         let long = String(repeating: "a", count: 96) + ".apk"
-        #expect(long.count == 100 && SendFeedbackNames.numbered(long, 2) == String(repeating: "a", count: 94) + "-2.apk")
-        #expect(SendFeedbackNames.numbered("app.apk", 2) == "app-2.apk" && SendFeedbackNames.numbered("app", 12) == "app-12")
+        #expect(
+            long.count == 100 && SendFeedbackNames.numbered(long, 2) == String(repeating: "a", count: 94) + "-2.apk")
+        #expect(
+            SendFeedbackNames.numbered("app.apk", 2) == "app-2.apk" && SendFeedbackNames.numbered("app", 12) == "app-12"
+        )
         // Two names that fill the limit meet in a set: both keep to it, and are two.
         var set = SendFeedbackAttachments()
         let name = SendFeedbackFolder.safeName(String(repeating: "b", count: 300) + ".apk")
         for _ in 0..<12 {
-            set.add(SendFeedbackAttachment(kind: .file, url: URL(fileURLWithPath: "/Files/x.apk"), bytes: 1, mailName: name, inPlace: true))
+            set.add(
+                SendFeedbackAttachment(
+                    kind: .file, url: URL(fileURLWithPath: "/Files/x.apk"), bytes: 1, mailName: name, inPlace: true))
         }
         let names = set.items.map(\.fileName)
         #expect(names.allSatisfy { $0.count <= 100 && $0.hasSuffix(".apk") })
@@ -298,18 +320,23 @@ struct SendFeedbackFilesTests {
         let package = root.appendingPathComponent("Thing.app", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
-        #expect(SendFeedbackFileInspection.read(folder).kind == .folder && !SendFeedbackFileInspection.read(folder).usableInPlace)
+        #expect(
+            SendFeedbackFileInspection.read(folder).kind == .folder
+                && !SendFeedbackFileInspection.read(folder).usableInPlace)
         #expect(SendFeedbackFileInspection.read(package).kind == .folder, "a package is a folder on disk")
         #expect(SendFeedbackFileInspection.read(root.appendingPathComponent("gone.apk")).kind == .missing)
         let empty = root.appendingPathComponent("empty.apk")
         try Data().write(to: empty)
         let none = SendFeedbackFileInspection.read(empty)
-        #expect(none.kind == .file && none.bytes == 0 && !none.usableInPlace, "an empty file is a file that cannot be attached")
+        #expect(
+            none.kind == .file && none.bytes == 0 && !none.usableInPlace,
+            "an empty file is a file that cannot be attached")
     }
 
     @Test func aFileIsUsableInPlaceOnlyWhenItIsHereAndMapsAndHasBytes() {
         func inspection(
-            _ kind: SendFeedbackFileInspection.Kind = .file, bytes: UInt64 = 10, local: Bool = true, mappable: Bool = true
+            _ kind: SendFeedbackFileInspection.Kind = .file, bytes: UInt64 = 10, local: Bool = true,
+            mappable: Bool = true
         ) -> SendFeedbackFileInspection {
             SendFeedbackFileInspection(kind: kind, bytes: bytes, isLocal: local, mappable: mappable)
         }
@@ -317,7 +344,9 @@ struct SendFeedbackFilesTests {
         #expect(!inspection(local: false).usableInPlace, "a provider's placeholder is not downloaded")
         #expect(!inspection(mappable: false).usableInPlace, "a volume or a provider that refuses mapping")
         #expect(!inspection(bytes: 0).usableInPlace)
-        #expect(!inspection(.folder).usableInPlace && !inspection(.missing).usableInPlace && !inspection(.other).usableInPlace)
+        #expect(
+            !inspection(.folder).usableInPlace && !inspection(.missing).usableInPlace
+                && !inspection(.other).usableInPlace)
     }
 
     /// A file can be several gigabytes: its size is a `stat`, and the composer's
@@ -344,12 +373,13 @@ struct SendFeedbackFilesTests {
 
     @Test func everyAccessThatStartedIsStoppedExactlyOnce() {
         let log = Counter()
-        let scopes = SendFeedbackScopes(system: SendFeedbackFileSystem(
-            start: { url in
-                log.add("start \(url.lastPathComponent)")
-                return url.lastPathComponent != "own.bin"
-            },
-            stop: { log.add("stop \($0.lastPathComponent)") }))
+        let scopes = SendFeedbackScopes(
+            system: SendFeedbackFileSystem(
+                start: { url in
+                    log.add("start \(url.lastPathComponent)")
+                    return url.lastPathComponent != "own.bin"
+                },
+                stop: { log.add("stop \($0.lastPathComponent)") }))
         let first = UUID(), second = UUID(), own = UUID(), third = UUID()
         #expect(scopes.hold(first, URL(fileURLWithPath: "/a/one.bin")))
         #expect(scopes.hold(first, URL(fileURLWithPath: "/a/one.bin")), "one access per attachment")
@@ -364,8 +394,11 @@ struct SendFeedbackFilesTests {
         scopes.releaseAll()
         scopes.releaseAll()
         #expect(scopes.count == 0)
-        #expect(log.all.sorted() == ["start one.bin", "start own.bin", "start three.bin", "start two.bin",
-                                     "stop one.bin", "stop three.bin", "stop two.bin"])
+        #expect(
+            log.all.sorted() == [
+                "start one.bin", "start own.bin", "start three.bin", "start two.bin",
+                "stop one.bin", "stop three.bin", "stop two.bin",
+            ])
     }
 
     @Test func aCancellationRunsItsHookOnceAndAtOnceWhenItIsLate() {
@@ -395,10 +428,12 @@ struct SendFeedbackFilesTests {
 
     private func copy(
         _ folder: SendFeedbackFolder, _ source: URL, named name: String = "app.apk",
-        cancellation: SendFeedbackCancellation = SendFeedbackCancellation(), progress: @escaping @Sendable (UInt64) -> Void = { _ in }
+        cancellation: SendFeedbackCancellation = SendFeedbackCancellation(),
+        progress: @escaping @Sendable (UInt64) -> Void = { _ in }
     ) throws -> URL {
         let bytes = UInt64((try? source.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-        return try folder.stageCopy(of: source, bytes: bytes, named: name, cancellation: cancellation, progress: progress)
+        return try folder.stageCopy(
+            of: source, bytes: bytes, named: name, cancellation: cancellation, progress: progress)
     }
 
     @Test func aDisposedFolderTakesNoMoreFilesAndIsNotMadeAgain() throws {
@@ -432,7 +467,9 @@ struct SendFeedbackFilesTests {
         #expect(staged.lastPathComponent == "Source App (1).apk")
         #expect(try Data(contentsOf: staged) == content)
         #expect(try Data(contentsOf: source) == content, "the person's file is not touched")
-        #expect(reports.all.last == "3000000" && reports.all.compactMap(UInt64.init) == reports.all.compactMap(UInt64.init).sorted())
+        #expect(
+            reports.all.last == "3000000"
+                && reports.all.compactMap(UInt64.init) == reports.all.compactMap(UInt64.init).sorted())
         #expect((try FileManager.default.attributesOfItem(atPath: staged.path)[.posixPermissions] as? Int) == 0o600)
     }
 
@@ -502,12 +539,16 @@ struct SendFeedbackFilesTests {
         let folder = folder(root)
         let gone = root.appendingPathComponent("gone.apk")
         #expect(throws: SendFeedbackFileRefusal.unavailable) {
-            try folder.stageCopy(of: gone, bytes: 10, named: "gone.apk", cancellation: SendFeedbackCancellation()) { _ in }
+            try folder.stageCopy(of: gone, bytes: 10, named: "gone.apk", cancellation: SendFeedbackCancellation()) {
+                _ in
+            }
         }
         let empty = root.appendingPathComponent("empty.apk")
         try Data().write(to: empty)
         #expect(throws: SendFeedbackFileRefusal.empty) {
-            try folder.stageCopy(of: empty, bytes: 10, named: "empty.apk", cancellation: SendFeedbackCancellation()) { _ in }
+            try folder.stageCopy(of: empty, bytes: 10, named: "empty.apk", cancellation: SendFeedbackCancellation()) {
+                _ in
+            }
         }
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.url.path).isEmpty)
     }
@@ -547,7 +588,8 @@ struct SendFeedbackFilesTests {
         #expect(FileManager.default.fileExists(atPath: theirs.path), "the person's own file is never deleted")
         // Not by a name that only looks like the folder's own either.
         let sibling = folder.url.deletingLastPathComponent().appendingPathComponent("elsewhere/mine.bin")
-        try FileManager.default.createDirectory(at: sibling.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: sibling.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data([3]).write(to: sibling)
         folder.remove(sibling)
         #expect(FileManager.default.fileExists(atPath: sibling.path))

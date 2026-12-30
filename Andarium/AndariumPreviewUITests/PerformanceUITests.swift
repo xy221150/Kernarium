@@ -45,7 +45,9 @@ final class PerformanceUITests: XCTestCase {
     /// row counts when it ends above Start and has not moved for half a second; it is brought there by a
     /// drag of the distance it is off.
     @MainActor
-    private func reveal(_ element: XCUIElement, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+    private func reveal(
+        _ element: XCUIElement, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line
+    ) {
         let start = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Start")).firstMatch
         let window = app.windows.firstMatch
         func clear() -> Bool {
@@ -93,11 +95,13 @@ final class PerformanceUITests: XCTestCase {
     @MainActor
     private func assertNoAotControl(in app: XCUIApplication, _ screen: String) {
         XCTAssertFalse(app.switches["home-aot-switch"].firstMatch.exists, "\(screen): an AOT switch is there")
-        XCTAssertFalse(app.switches.matching(NSPredicate(format: "label BEGINSWITH %@", Self.title)).firstMatch.exists,
+        XCTAssertFalse(
+            app.switches.matching(NSPredicate(format: "label BEGINSWITH %@", Self.title)).firstMatch.exists,
             "\(screen): a switch is named AOT")
         XCTAssertFalse(app.staticTexts[Self.title].exists, "\(screen): AOT is on the screen")
         XCTAssertFalse(
-            app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Translated system libraries")).firstMatch.exists,
+            app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Translated system libraries")).firstMatch
+                .exists,
             "\(screen): a note of the translated libraries is on the screen")
     }
 
@@ -113,7 +117,8 @@ final class PerformanceUITests: XCTestCase {
         XCTAssertLessThan(jit.frame.maxY, jitNote.frame.minY, "the note is not under the JIT status")
         XCTAssertFalse(app.switches["home-high-refresh-switch"].exists, "Home still has the 120 Hz switch")
         XCTAssertFalse(
-            app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Smoother motion")).firstMatch.exists,
+            app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Smoother motion"))
+                .firstMatch.exists,
             "Home still has the 120 Hz note")
         XCTAssertFalse(
             app.switches.matching(NSPredicate(format: "label CONTAINS %@", "120 Hz")).firstMatch.exists,
@@ -143,7 +148,8 @@ final class PerformanceUITests: XCTestCase {
         let off = "Tap Turn on JIT, then confirm in StikDebug."
         let changed = "The CPU or memory changed."
         let reopen = "Close and reopen LiveContainer, open Andarium inside it, then tap Turn on JIT."
-        let reopenUnnamed = "Close and reopen the app that runs Andarium, open Andarium inside it, then tap Turn on JIT."
+        let reopenUnnamed =
+            "Close and reopen the app that runs Andarium, open Andarium inside it, then tap Turn on JIT."
         // (screen, host argument, the step the status says, whether "Turn on JIT" is under it)
         let cases: [(String, [String], String, Bool)] = [
             ("home-jit-turn-on", ["-jitHost", "LiveContainer"], off, true),
@@ -196,7 +202,8 @@ final class PerformanceUITests: XCTestCase {
     func testHomeHasNoAotControl() {
         for screen in ["home", "home-no-performance"] {
             let app = launch(screen)
-            XCTAssertTrue(app.staticTexts["Virtual machine"].waitForExistence(timeout: 20), "\(screen): Home did not open")
+            XCTAssertTrue(
+                app.staticTexts["Virtual machine"].waitForExistence(timeout: 20), "\(screen): Home did not open")
             assertNoAotControl(in: app, screen)
             app.terminate()
         }

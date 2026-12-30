@@ -89,7 +89,7 @@ constexpr uint64_t kMaxVariantAllocatorBytes = 32ull << 20;
  * more: the two do not fit together, and the driver knows the first draw's
  * share only by the segment's accounting, which has to span them to grow the
  * heap for both. */
-constexpr const char *kHeapMiB = "1";
+constexpr const char* kHeapMiB = "1";
 constexpr uint32_t kHeapCaptureIndices = 4000;
 constexpr uint32_t kHeapRasterIndices = 250000;
 
@@ -108,8 +108,8 @@ struct AllocatorInfo {
     uint64_t resetSize = 0;
 };
 std::mutex mutex;
-std::map<const void *, AllocatorInfo> allocators;
-std::set<const void *> inRecording;
+std::map<const void*, AllocatorInfo> allocators;
+std::set<const void*> inRecording;
 uint64_t sequence = 0;
 bool armed = false;
 
@@ -125,8 +125,7 @@ IMP resetImplementation = nullptr;
  * autoreleased +0 reference that a plain pointer passes on without a retain
  * or a release, and the descriptor and the allocator are borrowed. The reset
  * of an allocator reads the receiver as an object. */
-void countedBegin(id receiver, SEL command, void *allocator)
-{
+void countedBegin(id receiver, SEL command, void* allocator) {
     counters.commandBuffers.fetch_add(1, std::memory_order_relaxed);
     {
         std::lock_guard lock(mutex);
@@ -134,37 +133,33 @@ void countedBegin(id receiver, SEL command, void *allocator)
         if (armed)
             inRecording.insert(allocator);
     }
-    reinterpret_cast<void (*)(id, SEL, void *)>(beginImplementation)(receiver, command, allocator);
+    reinterpret_cast<void (*)(id, SEL, void*)>(beginImplementation)(receiver, command, allocator);
 }
 
-void *countedRender(id receiver, SEL command, void *descriptor)
-{
+void* countedRender(id receiver, SEL command, void* descriptor) {
     counters.renderEncoders.fetch_add(1, std::memory_order_relaxed);
-    return reinterpret_cast<void *(*)(id, SEL, void *)>(renderImplementation)(receiver, command,
-                                                                              descriptor);
+    return reinterpret_cast<void* (*)(id, SEL, void*)>(renderImplementation)(
+        receiver, command, descriptor);
 }
 
-void *countedCompute(id receiver, SEL command)
-{
+void* countedCompute(id receiver, SEL command) {
     if (!uml::gpu::testing::internalMetalCall(__builtin_return_address(0), computeImplementation))
         counters.computeEncoders.fetch_add(1, std::memory_order_relaxed);
-    return reinterpret_cast<void *(*)(id, SEL)>(computeImplementation)(receiver, command);
+    return reinterpret_cast<void* (*)(id, SEL)>(computeImplementation)(receiver, command);
 }
 
-void countedReset(id receiver, SEL command)
-{
+void countedReset(id receiver, SEL command) {
     id<MTL4CommandAllocator> allocator = (id<MTL4CommandAllocator>)receiver;
     const uint64_t before = [allocator allocatedSize];
     reinterpret_cast<void (*)(id, SEL)>(resetImplementation)(receiver, command);
     const uint64_t size = std::max<uint64_t>(before, [allocator allocatedSize]);
     std::lock_guard lock(mutex);
-    AllocatorInfo &info = allocators[(__bridge const void *)receiver];
+    AllocatorInfo& info = allocators[(__bridge const void*)receiver];
     info.resetAt = ++sequence;
     info.resetSize = size;
 }
 
-Method method_of(id object, SEL selector, const char *what)
-{
+Method method_of(id object, SEL selector, const char* what) {
     Method method = class_getInstanceMethod(object_getClass(object), selector);
     require(method != nullptr, std::string("the Metal object lacks ") + what);
     return method;
@@ -172,8 +167,7 @@ Method method_of(id object, SEL selector, const char *what)
 
 /* The classes the default device's command buffers and allocators belong to
  * are learned from samples made before the replacement. */
-void count_metal()
-{
+void count_metal() {
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     require(device != nil, "no Metal device");
     id<MTL4CommandBuffer> buffer = [device newCommandBuffer];
@@ -202,8 +196,7 @@ struct Spent {
 
 /* Records and runs the chain, then waits for the driver to hand back every
  * allocator the recording used: the point at which its storage is known. */
-Spent run(DrawContext &context, FeedbackChainConfig config, FeedbackChainResult &result)
-{
+Spent run(DrawContext& context, FeedbackChainConfig config, FeedbackChainResult& result) {
     config.step_vertex_shader = feedback_step_vertex;
     config.raster_vertex_shader = feedback_raster_vertex;
     config.raster_fragment_shader = feedback_raster_fragment;
@@ -237,8 +230,8 @@ Spent run(DrawContext &context, FeedbackChainConfig config, FeedbackChainResult 
             std::lock_guard lock(mutex);
             spent.allocators = uint32_t(inRecording.size());
             spent.largestAllocator = 0;
-            for (const void *key : inRecording) {
-                const AllocatorInfo &info = allocators[key];
+            for (const void* key : inRecording) {
+                const AllocatorInfo& info = allocators[key];
                 if (info.resetAt < info.beganAt) {
                     done = false;
                     continue;
@@ -269,8 +262,7 @@ struct Expect {
     bool defaultChain = false;
 };
 
-uint32_t step_word(uint32_t word, uint32_t steps)
-{
+uint32_t step_word(uint32_t word, uint32_t steps) {
     uint32_t value = word + 1u;
     for (uint32_t step = 0; step < steps; ++step)
         value = value * 3u + (word % 4) + 1u;
@@ -280,16 +272,15 @@ uint32_t step_word(uint32_t word, uint32_t steps)
 /* What the chain must have produced. Every capture maps a word x to 3x + c
  * with c = 1, 2, 3, 4 for the four words of a vertex, and the seed is 1, 2,
  * 3, ... */
-void check_results(const FeedbackChainConfig &config, const FeedbackChainResult &result,
-                   const Expect &expect, const std::string &what)
-{
+void check_results(const FeedbackChainConfig& config, const FeedbackChainResult& result,
+    const Expect& expect, const std::string& what) {
     require(result.captured.size() == size_t(config.points) * 4,
-            what + ": the capture has the wrong size");
+        what + ": the capture has the wrong size");
     for (size_t word = 0; word < result.captured.size(); ++word) {
         const uint32_t value = step_word(uint32_t(word), result.captures);
         require(result.captured[word] == value,
-                what + ": word " + std::to_string(word) + " captured " +
-                    std::to_string(result.captured[word]) + ", expected " + std::to_string(value));
+            what + ": word " + std::to_string(word) + " captured " +
+                std::to_string(result.captured[word]) + ", expected " + std::to_string(value));
     }
 
     /* The discard passes leave the attachment as it was, whatever painted it
@@ -299,12 +290,12 @@ void check_results(const FeedbackChainConfig &config, const FeedbackChainResult 
     require(result.pixels.size() == size_t(kExtent) * kExtent, what + ": wrong pixel count");
     for (uint32_t y = 0; y < kExtent; ++y) {
         for (uint32_t x = 0; x < kExtent; ++x) {
-            const Pixel &got = result.pixels[size_t(y) * kExtent + x];
-            const Pixel &want = (y == 8 && x < config.points) ? point : background;
+            const Pixel& got = result.pixels[size_t(y) * kExtent + x];
+            const Pixel& want = (y == 8 && x < config.points) ? point : background;
             require(got == want,
-                    what + ": pixel (" + std::to_string(x) + ", " + std::to_string(y) + ") is " +
-                        std::to_string(got[0]) + "," + std::to_string(got[1]) + "," +
-                        std::to_string(got[2]) + "," + std::to_string(got[3]));
+                what + ": pixel (" + std::to_string(x) + ", " + std::to_string(y) + ") is " +
+                    std::to_string(got[0]) + "," + std::to_string(got[1]) + "," +
+                    std::to_string(got[2]) + "," + std::to_string(got[3]));
         }
     }
     if (config.depth) {
@@ -316,8 +307,8 @@ void check_results(const FeedbackChainConfig &config, const FeedbackChainResult 
                 const float got = result.depth[size_t(y) * kExtent + x];
                 const float want = (y == 8 && x < config.points) ? 0.0f : 1.0f;
                 require(got == want,
-                        what + ": depth (" + std::to_string(x) + ", " + std::to_string(y) +
-                            ") is " + std::to_string(got));
+                    what + ": depth (" + std::to_string(x) + ", " + std::to_string(y) + ") is " +
+                        std::to_string(got));
             }
         }
     }
@@ -329,12 +320,11 @@ void check_results(const FeedbackChainConfig &config, const FeedbackChainResult 
         expect.extraSamples;
     if (config.precise_occlusion) {
         require(result.occlusion_samples == samples,
-                what + ": the occlusion query counted " +
-                    std::to_string(result.occlusion_samples) + " samples, expected " +
-                    std::to_string(samples));
+            what + ": the occlusion query counted " + std::to_string(result.occlusion_samples) +
+                " samples, expected " + std::to_string(samples));
     } else {
         require(result.occlusion_samples != 0,
-                what + ": the boolean occlusion query read zero for visible draws");
+            what + ": the boolean occlusion query read zero for visible draws");
     }
     if (!result.statistics.empty()) {
         /* Input assembly vertices, vertex shader invocations: every draw
@@ -342,29 +332,27 @@ void check_results(const FeedbackChainConfig &config, const FeedbackChainResult 
         require(expect.defaultChain, what + ": the statistics need the default chain");
         const uint64_t vertices = uint64_t(config.points) * (config.steps + 2);
         require(result.statistics.size() == 2 && result.statistics[0] == vertices &&
-                    result.statistics[1] == vertices,
-                what + ": the statistics query counted " + std::to_string(result.statistics[0]) +
-                    " and " + std::to_string(result.statistics[1]) + ", expected " +
-                    std::to_string(vertices));
+                result.statistics[1] == vertices,
+            what + ": the statistics query counted " + std::to_string(result.statistics[0]) +
+                " and " + std::to_string(result.statistics[1]) + ", expected " +
+                std::to_string(vertices));
     }
 }
 
 /* What a HeapCapture captured: each of its uvec4 maps a word x of the chain's
  * state when it ran to 3x + c, as a capture does. */
-void check_heap_capture(const FeedbackChainConfig &config, const FeedbackChainResult &result,
-                        const std::string &what)
-{
+void check_heap_capture(
+    const FeedbackChainConfig& config, const FeedbackChainResult& result, const std::string& what) {
     require(result.heap_captured.size() == size_t(kHeapCaptureIndices) * 4,
-            what + ": the capture has the wrong size");
+        what + ": the capture has the wrong size");
     for (size_t word = 0; word < result.heap_captured.size(); ++word) {
         const size_t vertex = (word / 4) % config.points;
-        const uint32_t input =
-            step_word(uint32_t(vertex * 4 + word % 4), result.heap_captures);
+        const uint32_t input = step_word(uint32_t(vertex * 4 + word % 4), result.heap_captures);
         const uint32_t expected = input * 3u + uint32_t(word % 4) + 1u;
         require(result.heap_captured[word] == expected,
-                what + ": word " + std::to_string(word) + " captured " +
-                    std::to_string(result.heap_captured[word]) + ", expected " +
-                    std::to_string(expected));
+            what + ": word " + std::to_string(word) + " captured " +
+                std::to_string(result.heap_captured[word]) + ", expected " +
+                std::to_string(expected));
     }
 }
 
@@ -372,60 +360,52 @@ void check_heap_capture(const FeedbackChainConfig &config, const FeedbackChainRe
  * Vulkan needs less where no command lies between two writes, which may read
  * one time or either order, but the driver keeps recording order for them and
  * the cases that have no command between them guard that. */
-void check_timestamps(const FeedbackChainResult &result, size_t count, const std::string &what)
-{
+void check_timestamps(const FeedbackChainResult& result, size_t count, const std::string& what) {
     require(result.timestamps.size() == count, what + ": wrong number of timestamps");
     std::string values;
     for (uint64_t value : result.timestamps)
         values += " " + std::to_string(value);
     for (size_t i = 0; i < count; ++i) {
-        require(result.timestamps[i] != 0, what + ": timestamp " + std::to_string(i) +
-                                               " was never written:" + values);
+        require(result.timestamps[i] != 0,
+            what + ": timestamp " + std::to_string(i) + " was never written:" + values);
         require(i == 0 || result.timestamps[i] > result.timestamps[i - 1],
-                what + ": timestamp " + std::to_string(i) + " does not follow the one before:" +
-                    values);
+            what + ": timestamp " + std::to_string(i) +
+                " does not follow the one before:" + values);
     }
 }
 
-void report(const char *what, const FeedbackChainConfig &config, const Spent &spent)
-{
+void report(const char* what, const FeedbackChainConfig& config, const Spent& spent) {
     std::printf("transform feedback passes: %s, %u passes: %u command buffers, %u render and %u "
                 "compute encoders, %u allocators, largest %.2f MiB\n",
-                what, config.steps + 1, spent.commandBuffers, spent.renderEncoders,
-                spent.computeEncoders, spent.allocators,
-                double(spent.largestAllocator) / double(1 << 20));
+        what, config.steps + 1, spent.commandBuffers, spent.renderEncoders, spent.computeEncoders,
+        spent.allocators, double(spent.largestAllocator) / double(1 << 20));
     std::fflush(stdout);
 }
 
-void check_spent(const char *what, const FeedbackChainConfig &config, const Spent &spent,
-                 uint64_t maxAllocatorBytes)
-{
+void check_spent(const char* what, const FeedbackChainConfig& config, const Spent& spent,
+    uint64_t maxAllocatorBytes) {
     report(what, config, spent);
     require(spent.commandBuffers <= kMaxCommandBuffers,
-            std::string(what) + ": " + std::to_string(spent.commandBuffers) +
-                " Metal command buffers, over the bound of " +
-                std::to_string(kMaxCommandBuffers));
+        std::string(what) + ": " + std::to_string(spent.commandBuffers) +
+            " Metal command buffers, over the bound of " + std::to_string(kMaxCommandBuffers));
     const uint32_t passes = config.steps + 1;
     require(spent.renderEncoders <= passes + kMaxEncodersBeyondPasses &&
-                spent.computeEncoders <= passes + kMaxEncodersBeyondPasses,
-            std::string(what) + ": " + std::to_string(spent.renderEncoders) + " render and " +
-                std::to_string(spent.computeEncoders) + " compute encoders for " +
-                std::to_string(passes) + " passes, over " +
-                std::to_string(kMaxEncodersBeyondPasses) + " more than one of each per pass");
+            spent.computeEncoders <= passes + kMaxEncodersBeyondPasses,
+        std::string(what) + ": " + std::to_string(spent.renderEncoders) + " render and " +
+            std::to_string(spent.computeEncoders) + " compute encoders for " +
+            std::to_string(passes) + " passes, over " + std::to_string(kMaxEncodersBeyondPasses) +
+            " more than one of each per pass");
     require(spent.largestAllocator <= maxAllocatorBytes,
-            std::string(what) + ": an allocator held " +
-                std::to_string(spent.largestAllocator >> 20) + " MiB when the GPU finished, over " +
-                std::to_string(maxAllocatorBytes >> 20) + " MiB");
+        std::string(what) + ": an allocator held " + std::to_string(spent.largestAllocator >> 20) +
+            " MiB when the GPU finished, over " + std::to_string(maxAllocatorBytes >> 20) + " MiB");
 }
 
-ChainOp stamp(VkPipelineStageFlags2 stage, uint32_t query)
-{
+ChainOp stamp(VkPipelineStageFlags2 stage, uint32_t query) {
     return {Kind::Timestamp, stage, query};
 }
 
 /* A chain of 25 passes, the variants' size. */
-FeedbackChainConfig variant()
-{
+FeedbackChainConfig variant() {
     FeedbackChainConfig config;
     config.steps = 24;
     return config;
@@ -433,10 +413,8 @@ FeedbackChainConfig variant()
 
 /* Runs a variant chain and checks its results and, unless told not to, the
  * storage it cost. */
-FeedbackChainResult run_variant(DrawContext &context, const char *what,
-                                const FeedbackChainConfig &config, const Expect &expect,
-                                bool boundStorage = true)
-{
+FeedbackChainResult run_variant(DrawContext& context, const char* what,
+    const FeedbackChainConfig& config, const Expect& expect, bool boundStorage = true) {
     FeedbackChainResult result;
     const Spent spent = run(context, config, result);
     check_results(config, result, expect, what);
@@ -451,8 +429,7 @@ FeedbackChainResult run_variant(DrawContext &context, const char *what,
 
 } // namespace
 
-int main(int argc, char **argv)
-{
+int main(int argc, char** argv) {
     /* With an argument, only the scenarios whose name contains it run: a
      * failure that appears on a loaded host is run alone, and one that
      * aborts the binary does not hide the scenarios after it. */
@@ -467,7 +444,7 @@ int main(int argc, char **argv)
         extensions.index_type_uint8 = true;
         DrawContext context(false, true, false, extensions);
         require(context.capabilities().driver_id == VK_DRIVER_ID_MESA_KOSMICKRISP,
-                "the guard counts the KosmicKrisp driver's Metal calls");
+            "the guard counts the KosmicKrisp driver's Metal calls");
         require(context.capabilities().transform_feedback, "transform feedback unavailable");
         const bool statistics = context.capabilities().pipeline_statistics;
 
@@ -602,7 +579,7 @@ int main(int argc, char **argv)
          * ends a Metal encoder between the draws that rasterize and the rest,
          * and the query must keep the samples every encoder counted. */
         struct OcclusionCase {
-            const char *name;
+            const char* name;
             std::vector<ChainOp> last;
             uint32_t rasterizingDraws;
         };
@@ -613,15 +590,15 @@ int main(int argc, char **argv)
             /* A capture begun and ended with no draw stops the encoder for its
              * counter copy. */
             {"occlusion: raster, empty capture, raster",
-             {{Kind::Raster}, {Kind::EmptyCapture}, {Kind::Raster}}, 2},
+                {{Kind::Raster}, {Kind::EmptyCapture}, {Kind::Raster}}, 2},
             {"occlusion: raster, rasterizing capture, raster",
-             {{Kind::Raster}, {Kind::RasterCapture}, {Kind::Raster}}, 3},
+                {{Kind::Raster}, {Kind::RasterCapture}, {Kind::Raster}}, 3},
             {"occlusion: raster, empty capture, discard draw",
-             {{Kind::Raster}, {Kind::EmptyCapture}, {Kind::DiscardNoCapture}}, 1},
+                {{Kind::Raster}, {Kind::EmptyCapture}, {Kind::DiscardNoCapture}}, 1},
             {"occlusion: raster, empty capture, clipped draw",
-             {{Kind::Raster}, {Kind::EmptyCapture}, {Kind::ClippedRaster}}, 1},
+                {{Kind::Raster}, {Kind::EmptyCapture}, {Kind::ClippedRaster}}, 1},
         };
-        for (const OcclusionCase &occlusion : occlusionCases) {
+        for (const OcclusionCase& occlusion : occlusionCases) {
             for (bool precise : {true, false}) {
                 const std::string name =
                     std::string(occlusion.name) + (precise ? ", precise" : ", boolean");
@@ -638,8 +615,8 @@ int main(int argc, char **argv)
         for (bool precise : {true, false}) {
             /* Across passes: the first pass rasterizes, the middle ones only
              * capture, and the last draws points that clip away. */
-            const char *name = precise ? "occlusion: across passes, precise"
-                                       : "occlusion: across passes, boolean";
+            const char* name =
+                precise ? "occlusion: across passes, precise" : "occlusion: across passes, boolean";
             if (!selected(name))
                 continue;
             FeedbackChainConfig config = variant();
@@ -665,7 +642,7 @@ int main(int argc, char **argv)
          * writes, which Vulkan lets read alike or either way round, and keep
          * the driver's recording order as a regression guard. */
         struct TimestampCase {
-            const char *name;
+            const char* name;
             std::vector<ChainOp> beforeMiddle;
             std::vector<ChainOp> middle;
         };
@@ -682,22 +659,22 @@ int main(int argc, char **argv)
             /* With a copy before and between: each reads a time that follows
              * the copies before it and precedes the ones after it. */
             {"timestamps between passes with copies between",
-             {top(0), {Kind::Copy}, bottom(1), {Kind::Copy}, top(2)}, {{Kind::Capture}}},
+                {top(0), {Kind::Copy}, bottom(1), {Kind::Copy}, top(2)}, {{Kind::Capture}}},
             /* In a pass that has no encoder yet. */
-            {"timestamps before a pass's first draw",
-             {top(0)}, {bottom(1), xfb(2), {Kind::Capture}}},
+            {"timestamps before a pass's first draw", {top(0)},
+                {bottom(1), xfb(2), {Kind::Capture}}},
             /* After the capture, once the encoder has been stopped. */
-            {"timestamps after a capture: top, bottom",
-             {top(0)}, {{Kind::Capture}, top(1), bottom(2)}},
-            {"timestamps after a capture: top, transform feedback",
-             {top(0)}, {{Kind::Capture}, top(1), xfb(2)}},
+            {"timestamps after a capture: top, bottom", {top(0)},
+                {{Kind::Capture}, top(1), bottom(2)}},
+            {"timestamps after a capture: top, transform feedback", {top(0)},
+                {{Kind::Capture}, top(1), xfb(2)}},
             /* In a pass whose encoder a clear started: the pass's end. */
-            {"timestamps in a started pass: bottom, bottom",
-             {top(0)}, {{Kind::Clear}, bottom(1), bottom(2), {Kind::Capture}}},
-            {"timestamps in a started pass: bottom, transform feedback",
-             {top(0)}, {{Kind::Clear}, bottom(1), xfb(2), {Kind::Capture}}},
+            {"timestamps in a started pass: bottom, bottom", {top(0)},
+                {{Kind::Clear}, bottom(1), bottom(2), {Kind::Capture}}},
+            {"timestamps in a started pass: bottom, transform feedback", {top(0)},
+                {{Kind::Clear}, bottom(1), xfb(2), {Kind::Capture}}},
         };
-        for (const TimestampCase &timestamps : timestampCases) {
+        for (const TimestampCase& timestamps : timestampCases) {
             if (!selected(timestamps.name))
                 continue;
             FeedbackChainConfig config = variant();
@@ -707,9 +684,8 @@ int main(int argc, char **argv)
             config.passes[middle] = timestamps.middle;
             config.before_pass[config.steps + 1] = {top(3)};
             Expect expect;
-            expect.blueBackground = std::any_of(
-                timestamps.middle.begin(), timestamps.middle.end(),
-                [](const ChainOp &op) { return op.kind == Kind::Clear; });
+            expect.blueBackground = std::any_of(timestamps.middle.begin(), timestamps.middle.end(),
+                [](const ChainOp& op) { return op.kind == Kind::Clear; });
             const FeedbackChainResult result =
                 run_variant(context, timestamps.name, config, expect, false);
             check_timestamps(result, 4, timestamps.name);
@@ -736,7 +712,7 @@ int main(int argc, char **argv)
          * they do outside a late start. The boolean query leaves the heap
          * draw's capture as the check that the heap served it. */
         for (bool precise : {true, false}) {
-            const char *name = precise ? "heap segment in a started pass, precise"
+            const char* name = precise ? "heap segment in a started pass, precise"
                                        : "heap segment in a started pass, boolean";
             if (!selected(name))
                 continue;
@@ -761,7 +737,7 @@ int main(int argc, char **argv)
          * beside the first's and the heap grows for both, instead of the
          * second finding a heap that is not empty and being refused. */
         struct SplitCase {
-            const char *name;
+            const char* name;
             bool clearing;
             bool raster_pass_before;
         };
@@ -770,7 +746,7 @@ int main(int argc, char **argv)
             {"heap segment across a split: pass that begins with a clear", true, false},
             {"heap segment across a split: after a raster pass", false, true},
         };
-        for (const SplitCase &split : splitCases) {
+        for (const SplitCase& split : splitCases) {
             if (!selected(split.name))
                 continue;
             FeedbackChainConfig config = variant();
@@ -788,7 +764,7 @@ int main(int argc, char **argv)
             run_variant(context, split.name, config, expect, false);
         }
         return 0;
-    } catch (const std::exception &error) {
+    } catch (const std::exception& error) {
         std::fprintf(stderr, "FAIL transform feedback passes: %s\n", error.what());
         return 1;
     }

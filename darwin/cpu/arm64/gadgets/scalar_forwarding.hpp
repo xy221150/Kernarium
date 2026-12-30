@@ -10,31 +10,32 @@ namespace uml::cpu::arm64::gadgets {
 inline constexpr std::uint16_t scalar_no_register = 0xffff;
 
 struct ScalarContract final {
-	std::array<std::uintptr_t, 8> entries;
-	std::uint16_t destination;
-	std::array<std::uint16_t, 3> sources;
-	/* The family number each scalar_entry declaration records. It named
+    std::array<std::uintptr_t, 8> entries;
+    std::uint16_t destination;
+    std::array<std::uint16_t, 3> sources;
+    /* The family number each scalar_entry declaration records. It named
 	 * a bucket of the removed dependency coverage and nothing reads it;
 	 * the slot keeps the row at its fixed size. */
-	std::uint16_t family;
-	std::uint16_t operand_words;
-	std::uint32_t reserved;
+    std::uint16_t family;
+    std::uint16_t operand_words;
+    std::uint32_t reserved;
 };
 static_assert(sizeof(ScalarContract) == 80);
 
 struct ScalarAccess final {
-	const ScalarContract *contract{};
-	std::uint16_t destination{scalar_no_register};
-	std::array<std::uint16_t, 3> sources{
-		scalar_no_register, scalar_no_register, scalar_no_register};
-	[[nodiscard]] unsigned source_mask(std::uint16_t previous) const noexcept
-	{
-		if (previous == scalar_no_register) return 0;
-		unsigned mask{};
-		for (unsigned i = 0; i < sources.size(); ++i)
-			if (sources[i] == previous) mask |= 1U << i;
-		return mask;
-	}
+    const ScalarContract* contract{};
+    std::uint16_t destination{scalar_no_register};
+    std::array<std::uint16_t, 3> sources{
+        scalar_no_register, scalar_no_register, scalar_no_register};
+    [[nodiscard]] unsigned source_mask(std::uint16_t previous) const noexcept {
+        if (previous == scalar_no_register)
+            return 0;
+        unsigned mask{};
+        for (unsigned i = 0; i < sources.size(); ++i)
+            if (sources[i] == previous)
+                mask |= 1U << i;
+        return mask;
+    }
 };
 
 namespace same_base {
@@ -45,9 +46,9 @@ struct Row;
  * same-base transfer always forwards in the scalar domain, even when its
  * payload is a vector. */
 struct ForwardingAccess final {
-	ScalarAccess access;
-	const same_base::Row *transfer{};
-	bool vector{};
+    ScalarAccess access;
+    const same_base::Row* transfer{};
+    bool vector{};
 };
 
 [[nodiscard]] ForwardingAccess forwarding_access(std::span<const std::uintptr_t> words);

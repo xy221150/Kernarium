@@ -13,21 +13,13 @@
 
 namespace uml::gpu {
 
-DeviceMemoryPool::DeviceMemoryPool(std::uint64_t limit,
-    std::function<std::uint64_t()> allocated,
-    std::uint64_t granule,
-    std::function<std::uint64_t()> prompt,
-    std::uint64_t reserve)
-    : limit_(limit)
-    , ceiling_(reserve < limit ? limit - reserve : limit)
-    , allocated_(std::move(allocated))
-    , prompt_(std::move(prompt))
-    , granule_(std::max<std::uint64_t>(granule, 1))
-{
-}
+DeviceMemoryPool::DeviceMemoryPool(std::uint64_t limit, std::function<std::uint64_t()> allocated,
+    std::uint64_t granule, std::function<std::uint64_t()> prompt, std::uint64_t reserve)
+    : limit_(limit), ceiling_(reserve < limit ? limit - reserve : limit),
+      allocated_(std::move(allocated)), prompt_(std::move(prompt)),
+      granule_(std::max<std::uint64_t>(granule, 1)) {}
 
-std::uint64_t DeviceMemoryPool::charge(std::uint64_t bytes) const noexcept
-{
+std::uint64_t DeviceMemoryPool::charge(std::uint64_t bytes) const noexcept {
     const std::uint64_t remainder = bytes % granule_;
     if (remainder == 0)
         return bytes;
@@ -37,8 +29,7 @@ std::uint64_t DeviceMemoryPool::charge(std::uint64_t bytes) const noexcept
         : bytes + padding;
 }
 
-std::uint64_t DeviceMemoryPool::usageLocked() const
-{
+std::uint64_t DeviceMemoryPool::usageLocked() const {
     /* Read under the lock, so that a reservation released after `allocated`
      * came to count its allocation is counted once or twice, never not at
      * all. */
@@ -48,15 +39,12 @@ std::uint64_t DeviceMemoryPool::usageLocked() const
         : allocated + reserved_;
 }
 
-std::uint64_t DeviceMemoryPool::usage() const
-{
+std::uint64_t DeviceMemoryPool::usage() const {
     std::lock_guard lock(mutex_);
     return usageLocked();
 }
 
-std::uint64_t DeviceMemoryPool::sampleLocked(
-    std::uint64_t& allocated, std::uint64_t& prompt)
-{
+std::uint64_t DeviceMemoryPool::sampleLocked(std::uint64_t& allocated, std::uint64_t& prompt) {
     allocated = allocated_();
     prompt = prompt_ ? prompt_() : 0;
     if (prompt_) {
@@ -77,8 +65,7 @@ std::uint64_t DeviceMemoryPool::sampleLocked(
         : allocated + reserved_;
 }
 
-bool DeviceMemoryPool::tryReserve(std::uint64_t charged, std::uint64_t& used)
-{
+bool DeviceMemoryPool::tryReserve(std::uint64_t charged, std::uint64_t& used) {
     std::lock_guard lock(mutex_);
     std::uint64_t allocated = 0;
     std::uint64_t prompt = 0;
@@ -89,9 +76,7 @@ bool DeviceMemoryPool::tryReserve(std::uint64_t charged, std::uint64_t& used)
     return true;
 }
 
-bool DeviceMemoryPool::settleAndReserve(
-    std::uint64_t charged, std::uint64_t& used)
-{
+bool DeviceMemoryPool::settleAndReserve(std::uint64_t charged, std::uint64_t& used) {
     using Clock = std::chrono::steady_clock;
     const Clock::time_point begun = Clock::now();
     const Clock::time_point deadline = begun + settleLimit;
@@ -115,8 +100,7 @@ bool DeviceMemoryPool::settleAndReserve(
             }
             /* What `allocated` will be once the ledger has paid what it owes,
              * and never less than the prompt reading. */
-            const std::uint64_t owed = std::min(
-                owed_, allocated > prompt ? allocated - prompt : 0);
+            const std::uint64_t owed = std::min(owed_, allocated > prompt ? allocated - prompt : 0);
             if (allocated - owed > ceiling_ - charged - reserved_)
                 break;
             if (Clock::now() >= deadline) {
@@ -135,22 +119,19 @@ bool DeviceMemoryPool::settleAndReserve(
             settleAdmissions_.fetch_add(1, std::memory_order_relaxed);
         settleMicroseconds_.fetch_add(
             static_cast<std::uint64_t>(
-                std::chrono::duration_cast<std::chrono::microseconds>(
-                    Clock::now() - begun)
+                std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - begun)
                     .count()),
             std::memory_order_relaxed);
     }
     return admitted;
 }
 
-void DeviceMemoryPool::setReclaim(Reclaim reclaim)
-{
+void DeviceMemoryPool::setReclaim(Reclaim reclaim) {
     std::lock_guard lock(reclaimMutex_);
     reclaim_ = std::move(reclaim);
 }
 
-std::uint64_t DeviceMemoryPool::reclaimLocked()
-{
+std::uint64_t DeviceMemoryPool::reclaimLocked() {
     if (!reclaim_)
         return 0;
     /* Timed for the graphics wait records; reclaimMutex_ keeps one at a
@@ -159,22 +140,19 @@ std::uint64_t DeviceMemoryPool::reclaimLocked()
     figures.beginReclaim();
     struct Timed {
         uml::platform::GraphicsWaitFigures& figures;
-        ~Timed()
-        {
+        ~Timed() {
             figures.endReclaim();
         }
-    } timed {figures};
+    } timed{figures};
     return reclaim_();
 }
 
-std::uint64_t DeviceMemoryPool::reclaim()
-{
+std::uint64_t DeviceMemoryPool::reclaim() {
     std::lock_guard lock(reclaimMutex_);
     return reclaimLocked();
 }
 
-bool DeviceMemoryPool::reserve(std::uint64_t bytes)
-{
+bool DeviceMemoryPool::reserve(std::uint64_t bytes) {
     const std::uint64_t charged = charge(bytes);
     std::uint64_t used = 0;
     if (tryReserve(charged, used))
@@ -217,8 +195,7 @@ bool DeviceMemoryPool::reserve(std::uint64_t bytes)
             "uml: the GPU budget is full: it refused %llu bytes with "
             "%llu of %llu bytes in use, %llu of the %llu-byte budget kept in "
             "reserve%s\n",
-            static_cast<unsigned long long>(charged),
-            static_cast<unsigned long long>(used),
+            static_cast<unsigned long long>(charged), static_cast<unsigned long long>(used),
             static_cast<unsigned long long>(ceiling_),
             static_cast<unsigned long long>(limit_ - ceiling_),
             static_cast<unsigned long long>(limit_),
@@ -226,8 +203,7 @@ bool DeviceMemoryPool::reserve(std::uint64_t bytes)
     return false;
 }
 
-void DeviceMemoryPool::release(std::uint64_t bytes) noexcept
-{
+void DeviceMemoryPool::release(std::uint64_t bytes) noexcept {
     const std::uint64_t charged = charge(bytes);
     std::lock_guard lock(mutex_);
     reserved_ -= std::min(charged, reserved_);

@@ -95,7 +95,8 @@ public struct Guest: Equatable, Codable, Sendable {
         microphone: Bool = false, includeInBackups: Bool = false,
         location: Bool = false, haptics: Bool = true, camera: Bool = false, root: RootState = RootState(),
         background: BackgroundMode = .default, clipboard: Bool = false, faceID: Bool = false,
-        portForwards: [PortForward] = [], portForwardingOn: Bool = true, screenReader: ScreenReaderChoices = ScreenReaderChoices(),
+        portForwards: [PortForward] = [], portForwardingOn: Bool = true,
+        screenReader: ScreenReaderChoices = ScreenReaderChoices(),
         usedBytes: UInt64 = 0
     ) {
         self.cores = cores
@@ -144,8 +145,10 @@ public struct Guest: Equatable, Codable, Sendable {
             switchValue = (try? values.decode(Bool.self, forKey: .portForwardingOn)) ?? false
         }
         (portForwards, portForwardingOn) = PortForwardRecord.resolve(
-            entries: (entries ?? []).map(\.forward), listKeyPresent: values.contains(.portForwards), switchValue: switchValue)
-        screenReader = (try? values.decodeIfPresent(ScreenReaderChoices.self, forKey: .screenReader)) ?? ScreenReaderChoices()
+            entries: (entries ?? []).map(\.forward), listKeyPresent: values.contains(.portForwards),
+            switchValue: switchValue)
+        screenReader =
+            (try? values.decodeIfPresent(ScreenReaderChoices.self, forKey: .screenReader)) ?? ScreenReaderChoices()
         keepAdbOverNetwork = (try? values.decodeIfPresent(Bool.self, forKey: .keepAdbOverNetwork)) ?? false
         localDiscovery = (try? values.decodeIfPresent(Bool.self, forKey: .localDiscovery)) ?? false
     }

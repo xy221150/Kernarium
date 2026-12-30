@@ -26,15 +26,19 @@ struct NewGuestSheet: View {
                         NoticeCard(
                             symbol: "externaldrive.badge.exclamationmark", color: .orange,
                             title: StartSpaceWords.title,
-                            text: String(localized: "Setup needs \(Formats.size(bytes: model.createRequirementBytes)) free, and this \(model.host.name) has \(Formats.size(bytes: model.host.freeStorageBytes)). Free up space in Settings › General › \(model.host.name) Storage.")
+                            text: String(
+                                localized:
+                                    "Setup needs \(Formats.size(bytes: model.createRequirementBytes)) free, and this \(model.host.name) has \(Formats.size(bytes: model.host.freeStorageBytes)). Free up space in Settings › General › \(model.host.name) Storage."
+                            )
                         )
                     }
                     StoragePanel(guest: draftBinding, host: model.host, stops: model.capacityStopsGiB)
                     HomeSection(title: "Backup") {
-                        BackupOption(isOn: Binding(
-                            get: { draftBinding.wrappedValue.includeInBackups },
-                            set: { draftBinding.wrappedValue.includeInBackups = $0 }
-                        ))
+                        BackupOption(
+                            isOn: Binding(
+                                get: { draftBinding.wrappedValue.includeInBackups },
+                                set: { draftBinding.wrappedValue.includeInBackups = $0 }
+                            ))
                     } footer: {
                         BackupNote()
                     }

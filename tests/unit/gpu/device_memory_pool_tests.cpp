@@ -17,8 +17,8 @@
 
 namespace {
 
-using uml::testing::require;
 using uml::gpu::DeviceMemoryPool;
+using uml::testing::require;
 using namespace std::chrono_literals;
 
 constexpr std::uint64_t page = 16384;
@@ -26,14 +26,12 @@ constexpr std::uint64_t page = 16384;
 /* What Metal's allocation counter would report: an allocation appears in it
  * only once its owner has made it. */
 struct Counter {
-    std::atomic<std::uint64_t> bytes {};
+    std::atomic<std::uint64_t> bytes{};
 };
 
-void admitsWhatFits()
-{
+void admitsWhatFits() {
     Counter counter;
-    DeviceMemoryPool pool(100 * page, [&] { return counter.bytes.load(); },
-        page);
+    DeviceMemoryPool pool(100 * page, [&] { return counter.bytes.load(); }, page);
     require(pool.reserve(60 * page), "a reservation that fits is admitted");
     require(pool.usage() == 60 * page, "a reservation counts in the usage");
     require(pool.refusals() == 0, "nothing has been refused yet");
@@ -47,8 +45,9 @@ void admitsWhatFits()
     // reservation is released: the pool is exactly as full.
     counter.bytes += 60 * page;
     pool.release(60 * page);
-    require(pool.usage() == 100 * page, "a made allocation replaces its "
-                                        "reservation");
+    require(pool.usage() == 100 * page,
+        "a made allocation replaces its "
+        "reservation");
     pool.release(40 * page);
     require(pool.usage() == 60 * page, "a failed allocation leaves nothing");
 
@@ -69,16 +68,14 @@ void admitsWhatFits()
  * admitted up to the ceiling, the limit less the reserve, and one that would
  * cross the ceiling is refused although the limit could hold it. The memory
  * nobody reserves may still fill the reserve. */
-void refusesAtTheCeiling()
-{
+void refusesAtTheCeiling() {
     constexpr std::uint64_t mebibyte = 1ULL << 20;
     constexpr std::uint64_t limit = 534 * mebibyte;
     constexpr std::uint64_t reserve = 16 * mebibyte;
     constexpr std::uint64_t ceiling = limit - reserve;
     Counter counter;
     unsigned calls = 0;
-    DeviceMemoryPool pool(limit, [&] { return counter.bytes.load(); }, page,
-        {}, reserve);
+    DeviceMemoryPool pool(limit, [&] { return counter.bytes.load(); }, page, {}, reserve);
     pool.setReclaim([&]() -> std::uint64_t {
         ++calls;
         return 0;
@@ -87,21 +84,18 @@ void refusesAtTheCeiling()
     require(pool.ceiling() == ceiling, "the ceiling is B less the reserve");
 
     counter.bytes = ceiling - 4 * mebibyte;
-    require(pool.reserve(4 * mebibyte),
-        "a reservation that ends at the ceiling is admitted");
+    require(pool.reserve(4 * mebibyte), "a reservation that ends at the ceiling is admitted");
     require(pool.usage() == ceiling, "the pool is at its ceiling");
     require(calls == 0, "a reservation that fits needs no reclaim");
     pool.release(4 * mebibyte);
 
-    require(pool.reserve(4 * mebibyte - page),
-        "a reservation just below the ceiling is admitted");
+    require(pool.reserve(4 * mebibyte - page), "a reservation just below the ceiling is admitted");
     pool.release(4 * mebibyte - page);
-    require(!pool.reserve(4 * mebibyte + page),
-        "a reservation that crosses the ceiling is refused");
+    require(
+        !pool.reserve(4 * mebibyte + page), "a reservation that crosses the ceiling is refused");
     require(calls == 1, "the refusal ran the reclaim first");
     require(pool.refusals() == 1, "the refusal is counted");
-    require(pool.usage() == ceiling - 4 * mebibyte,
-        "the refusal charged nothing");
+    require(pool.usage() == ceiling - 4 * mebibyte, "the refusal charged nothing");
 
     /* What nobody reserves grows into the reserve, and the pool admits
      * nothing more until it is gone. */
@@ -112,20 +106,16 @@ void refusesAtTheCeiling()
     pool.release(page);
 
     /* A reserve that would leave nothing is not kept. */
-    DeviceMemoryPool small(8 * page, [] { return std::uint64_t {0}; }, page,
-        {}, 8 * page);
-    require(small.ceiling() == 8 * page,
-        "a reserve as large as the limit is not kept");
+    DeviceMemoryPool small(8 * page, [] { return std::uint64_t{0}; }, page, {}, 8 * page);
+    require(small.ceiling() == 8 * page, "a reserve as large as the limit is not kept");
     require(small.reserve(8 * page), "such a pool admits up to its limit");
 }
 
-void growthLeavesTheRestToTheGuest()
-{
+void growthLeavesTheRestToTheGuest() {
     // A heap growth reserves and is made; a guest allocation of what the
     // pool has left is then admitted, and one page more is not.
     Counter counter;
-    DeviceMemoryPool pool(256 * page, [&] { return counter.bytes.load(); },
-        page);
+    DeviceMemoryPool pool(256 * page, [&] { return counter.bytes.load(); }, page);
     counter.bytes = 16 * page;
     require(pool.reserve(64 * page), "the heap's growth is admitted");
     counter.bytes += 64 * page;
@@ -134,8 +124,7 @@ void growthLeavesTheRestToTheGuest()
     require(pool.reserve(176 * page), "the guest gets what is left");
 }
 
-void concurrentAllocationsNeverCrossTheLimit()
-{
+void concurrentAllocationsNeverCrossTheLimit() {
     /* Two allocations of 60 of 100 pages, which each fit alone and not
      * together, check the pool on two threads before either is made. The
      * counter shows neither, so only a reservation can tell each about the
@@ -157,7 +146,7 @@ void concurrentAllocationsNeverCrossTheLimit()
         return bytes;
     };
     DeviceMemoryPool pool(100 * page, allocated, page);
-    std::atomic<unsigned> admitted {};
+    std::atomic<unsigned> admitted{};
     auto allocate = [&] {
         if (!pool.reserve(60 * page))
             return;
@@ -169,23 +158,23 @@ void concurrentAllocationsNeverCrossTheLimit()
     std::thread second(allocate);
     first.join();
     second.join();
-    require(admitted == 1, "exactly one of two allocations that fit only "
-                           "alone is admitted");
-    require(counter.bytes <= pool.limit(), "together they stay within the "
-                                           "limit");
+    require(admitted == 1,
+        "exactly one of two allocations that fit only "
+        "alone is admitted");
+    require(counter.bytes <= pool.limit(),
+        "together they stay within the "
+        "limit");
 }
 
-void manyThreadsNeverCrossTheLimit()
-{
+void manyThreadsNeverCrossTheLimit() {
     /* Eight threads allocate and free random sizes against a pool that holds
      * only a few of them at once. Each allocation appears in the counter
      * after its reservation, as Metal's does, and none may take the counter
      * past the limit. */
     Counter counter;
-    DeviceMemoryPool pool(256 * page, [&] { return counter.bytes.load(); },
-        page);
-    std::atomic<std::uint64_t> highest {};
-    std::atomic<unsigned> admitted {};
+    DeviceMemoryPool pool(256 * page, [&] { return counter.bytes.load(); }, page);
+    std::atomic<std::uint64_t> highest{};
+    std::atomic<unsigned> admitted{};
     std::vector<std::thread> threads;
     for (unsigned t = 0; t < 8; ++t) {
         threads.emplace_back([&, t] {
@@ -214,14 +203,12 @@ void manyThreadsNeverCrossTheLimit()
     require(pool.usage() == 0, "every reservation is returned");
 }
 
-void reclaimsBeforeRefusing()
-{
+void reclaimsBeforeRefusing() {
     /* Half the pool is a cache the driver would free for the asking. A
      * reservation that does not fit asks it to, and is decided once more:
      * the hook's memory serves it. */
     Counter counter;
-    DeviceMemoryPool pool(100 * page, [&] { return counter.bytes.load(); },
-        page);
+    DeviceMemoryPool pool(100 * page, [&] { return counter.bytes.load(); }, page);
     counter.bytes = 70 * page;
     unsigned calls = 0;
     pool.setReclaim([&]() -> std::uint64_t {
@@ -245,11 +232,11 @@ void reclaimsBeforeRefusing()
         ++calls;
         return 5;
     });
-    require(!pool.reserve(20 * page), "released memory that is not enough "
-                                      "still refuses");
+    require(!pool.reserve(20 * page),
+        "released memory that is not enough "
+        "still refuses");
     require(pool.refusals() == 1, "the refusal is counted");
-    require(pool.refusalsAfterRelease() == 1,
-        "a refusal that followed a release is counted apart");
+    require(pool.refusalsAfterRelease() == 1, "a refusal that followed a release is counted apart");
     pool.setReclaim([&]() -> std::uint64_t {
         ++calls;
         return 0;
@@ -267,8 +254,7 @@ void reclaimsBeforeRefusing()
     require(!pool.reserve(20 * page), "no hook, no rescue");
 }
 
-void aReleaseBeforeReclaimKeepsTheDriverCache()
-{
+void aReleaseBeforeReclaimKeepsTheDriverCache() {
     // A different allocation returned its pages between the first reading
     // and our turn to reclaim. No driver work needs to be drained now.
     unsigned reads = 0;
@@ -285,18 +271,16 @@ void aReleaseBeforeReclaimKeepsTheDriverCache()
     pool.release(6 * page);
 }
 
-void hookRunsWithoutThePoolsLocks()
-{
+void hookRunsWithoutThePoolsLocks() {
     /* The hook frees memory, which returns reservations to the pool and reads
      * its usage. Called under the pool's lock it would wait for itself; the
      * pool must also let a second thread's reservation proceed meanwhile. */
     Counter counter;
-    DeviceMemoryPool pool(100 * page, [&] { return counter.bytes.load(); },
-        page);
+    DeviceMemoryPool pool(100 * page, [&] { return counter.bytes.load(); }, page);
     counter.bytes = 80 * page;
     require(pool.reserve(10 * page), "a reservation to give back");
-    std::atomic<bool> inside {};
-    std::atomic<bool> proceed {};
+    std::atomic<bool> inside{};
+    std::atomic<bool> proceed{};
     pool.setReclaim([&]() -> std::uint64_t {
         pool.release(10 * page);
         (void)pool.usage();
@@ -306,7 +290,7 @@ void hookRunsWithoutThePoolsLocks()
         counter.bytes = 0;
         return 1;
     });
-    std::atomic<bool> rescued {};
+    std::atomic<bool> rescued{};
     std::thread refused([&] { rescued = pool.reserve(50 * page); });
     while (!inside)
         std::this_thread::yield();
@@ -323,14 +307,12 @@ void hookRunsWithoutThePoolsLocks()
     pool.setReclaim({});
 }
 
-void setReclaimWaitsForARunningHook()
-{
+void setReclaimWaitsForARunningHook() {
     Counter counter;
-    DeviceMemoryPool pool(10 * page, [&] { return counter.bytes.load(); },
-        page);
+    DeviceMemoryPool pool(10 * page, [&] { return counter.bytes.load(); }, page);
     counter.bytes = 10 * page;
-    std::atomic<bool> inside {};
-    std::atomic<bool> finished {};
+    std::atomic<bool> inside{};
+    std::atomic<bool> finished{};
     pool.setReclaim([&]() -> std::uint64_t {
         inside = true;
         std::this_thread::sleep_for(100ms);
@@ -345,8 +327,7 @@ void setReclaimWaitsForARunningHook()
     refused.join();
 }
 
-void accountedBytesCountOnlyWhatTheSystemCounts()
-{
+void accountedBytesCountOnlyWhatTheSystemCounts() {
     using uml::gpu::accountedGpuBytes;
 
     /* Metal counts a no-copy import at its full size; the memory the GPU
@@ -356,44 +337,35 @@ void accountedBytesCountOnlyWhatTheSystemCounts()
         "with nothing imported the counter stands");
     require(accountedGpuBytes(100 * page, 30 * page, 0, 0) == 70 * page,
         "an import is left out of the counter");
-    require(accountedGpuBytes(100 * page, 30 * page, 60 * page, 60 * page) ==
-            70 * page,
+    require(accountedGpuBytes(100 * page, 30 * page, 60 * page, 60 * page) == 70 * page,
         "the larger of the counter less imports and the ledger");
-    require(accountedGpuBytes(100 * page, 30 * page, 80 * page, 80 * page) ==
-            80 * page,
+    require(accountedGpuBytes(100 * page, 30 * page, 80 * page, 80 * page) == 80 * page,
         "the ledger is a floor the imports cannot lower");
-    require(accountedGpuBytes(100 * page, 100 * page, 5 * page, 5 * page) ==
-            5 * page,
+    require(accountedGpuBytes(100 * page, 100 * page, 5 * page, 5 * page) == 5 * page,
         "a counter that is all imports leaves the ledger");
 
     /* What the ledger holds beyond the resident heaps, the driver's command
      * storage, is memory the counter does not hold, and the counter's
      * IOSurfaces are memory the ledger does not: both count. */
-    require(accountedGpuBytes(100 * page, 0, 80 * page, 60 * page) ==
-            120 * page,
+    require(accountedGpuBytes(100 * page, 0, 80 * page, 60 * page) == 120 * page,
         "the IOSurfaces and the command storage both count");
-    require(accountedGpuBytes(100 * page, 30 * page, 60 * page, 50 * page) ==
-            80 * page,
+    require(accountedGpuBytes(100 * page, 30 * page, 60 * page, 50 * page) == 80 * page,
         "the command storage adds to the counter less imports");
-    require(accountedGpuBytes(100 * page, 0, 40 * page, 60 * page) ==
-            100 * page,
+    require(accountedGpuBytes(100 * page, 0, 40 * page, 60 * page) == 100 * page,
         "heaps the ledger does not hold yet subtract nothing");
-    require(accountedGpuBytes(10 * page, 0, 50 * page, 40 * page) ==
-            50 * page,
+    require(accountedGpuBytes(10 * page, 0, 50 * page, 40 * page) == 50 * page,
         "never less than the ledger");
 
     /* The readings are taken at different instants: an import larger than
      * the counter reads as nothing made, not as a wrapped number. */
     require(accountedGpuBytes(10 * page, 30 * page, 0, 0) == 0,
         "an import past the counter does not wrap");
-    require(accountedGpuBytes(10 * page, 30 * page, 4 * page, 4 * page) ==
-            4 * page,
+    require(accountedGpuBytes(10 * page, 30 * page, 4 * page, 4 * page) == 4 * page,
         "and leaves the ledger");
     constexpr std::uint64_t most = std::numeric_limits<std::uint64_t>::max();
     require(accountedGpuBytes(most, 0, 0, 0) == most, "the largest counter");
     require(accountedGpuBytes(0, most, 0, 0) == 0, "the largest import");
-    require(accountedGpuBytes(most, 0, most, 0) == most,
-        "a sum past the largest number saturates");
+    require(accountedGpuBytes(most, 0, most, 0) == most, "a sum past the largest number saturates");
 }
 
 /* Metal's counter falls the moment memory is freed, and the graphics ledger
@@ -402,36 +374,30 @@ void accountedBytesCountOnlyWhatTheSystemCounts()
 struct Accounts {
     Counter metal;
     Counter ledger;
-    [[nodiscard]] std::uint64_t allocated() const
-    {
+    [[nodiscard]] std::uint64_t allocated() const {
         // Every byte of the ledger here is a heap the counter holds too.
         const std::uint64_t footprint = ledger.bytes.load();
-        return uml::gpu::accountedGpuBytes(
-            metal.bytes.load(), 0, footprint, footprint);
+        return uml::gpu::accountedGpuBytes(metal.bytes.load(), 0, footprint, footprint);
     }
-    [[nodiscard]] std::uint64_t prompt() const
-    {
+    [[nodiscard]] std::uint64_t prompt() const {
         return uml::gpu::madeGpuBytes(metal.bytes.load(), 0);
     }
 };
 
 /* A pool over the accounts, which have read the same bytes once so that the
  * pool has a reading to compare the next with. */
-DeviceMemoryPool makePool(Accounts& accounts)
-{
+DeviceMemoryPool makePool(Accounts& accounts) {
     return DeviceMemoryPool(
         100 * page, [&accounts] { return accounts.allocated(); }, page,
         [&accounts] { return accounts.prompt(); });
 }
 
-void takeAReading(DeviceMemoryPool& pool)
-{
+void takeAReading(DeviceMemoryPool& pool) {
     require(pool.reserve(page), "a page is admitted");
     pool.release(page);
 }
 
-void waitsForALedgerThatLagsARelease()
-{
+void waitsForALedgerThatLagsARelease() {
     /* The hook frees 80 of 90 pages: Metal's counter shows it at once, and
      * the ledger stands still for 60 ms, as it does until its sweep, and then
      * follows. A reservation of 40 pages fits once the ledger follows, and
@@ -449,15 +415,12 @@ void waitsForALedgerThatLagsARelease()
         });
         return 4;
     });
-    require(pool.reserve(40 * page),
-        "a reservation that fits once the ledger follows is admitted");
+    require(pool.reserve(40 * page), "a reservation that fits once the ledger follows is admitted");
     ledger.join();
     require(pool.refusals() == 0, "nothing was refused");
     require(pool.reclaimed() == 1, "the rescue is counted");
-    require(pool.settleWaits() == 1 && pool.settleAdmissions() == 1,
-        "the wait is counted");
-    require(pool.settleWaitedMicroseconds() >= 50000,
-        "the pool waited for the still ledger");
+    require(pool.settleWaits() == 1 && pool.settleAdmissions() == 1, "the wait is counted");
+    require(pool.settleWaitedMicroseconds() >= 50000, "the pool waited for the still ledger");
     require(pool.usage() == 50 * page, "the reservation and the memory left");
     pool.release(40 * page);
 
@@ -468,8 +431,7 @@ void waitsForALedgerThatLagsARelease()
     pool.release(40 * page);
 }
 
-void aReleaseThatHappenedBeforeTheRefusalIsWaitedFor()
-{
+void aReleaseThatHappenedBeforeTheRefusalIsWaitedFor() {
     /* No hook: the guest freed the memory, and the pool sees Metal's counter
      * lower than at its last reading when it decides. */
     Accounts accounts;
@@ -484,13 +446,11 @@ void aReleaseThatHappenedBeforeTheRefusalIsWaitedFor()
     });
     require(pool.reserve(40 * page), "a release the pool did not cause");
     ledger.join();
-    require(pool.settleWaits() == 1 && pool.settleAdmissions() == 1,
-        "the pool waited for it");
+    require(pool.settleWaits() == 1 && pool.settleAdmissions() == 1, "the pool waited for it");
     pool.release(40 * page);
 }
 
-void aFullBudgetIsRefusedAtOnce()
-{
+void aFullBudgetIsRefusedAtOnce() {
     /* Nothing was released, so there is nothing to wait for: neither Metal's
      * counter nor the ledger has room. */
     Accounts accounts;
@@ -499,8 +459,7 @@ void aFullBudgetIsRefusedAtOnce()
     DeviceMemoryPool pool = makePool(accounts);
     pool.setReclaim([]() -> std::uint64_t { return 2; });
     require(!pool.reserve(20 * page), "a full budget refuses");
-    require(pool.refusals() == 1 && pool.refusalsAfterRelease() == 1,
-        "the refusal is counted");
+    require(pool.refusals() == 1 && pool.refusalsAfterRelease() == 1, "the refusal is counted");
     require(pool.settleWaits() == 0, "the pool did not wait");
 
     /* A request past the limit is no ledger's lag. */
@@ -515,8 +474,7 @@ void aFullBudgetIsRefusedAtOnce()
     require(pool.settleWaits() == 0, "it is refused at once");
 }
 
-void aMarginalRequestIsNotWaitedForTwice()
-{
+void aMarginalRequestIsNotWaitedForTwice() {
     /* Metal's counter shows 10 pages and the ledger 90: the extras the counter
      * omits keep it above for good. With no release the request that Metal's
      * figure would admit is refused at once. */
@@ -534,8 +492,7 @@ void aMarginalRequestIsNotWaitedForTwice()
     accounts.metal.bytes = 10 * page;
     const auto begun = std::chrono::steady_clock::now();
     require(!pool.reserve(40 * page), "a ledger that holds refuses");
-    require(std::chrono::steady_clock::now() - begun >=
-            DeviceMemoryPool::settleLimit,
+    require(std::chrono::steady_clock::now() - begun >= DeviceMemoryPool::settleLimit,
         "the pool waited out its bound");
     require(pool.settleWaits() == 1 && pool.settleAdmissions() == 0,
         "the wait was counted and did not admit");
@@ -557,13 +514,11 @@ void aMarginalRequestIsNotWaitedForTwice()
     });
     require(pool.reserve(40 * page), "a fresh release is waited for");
     ledger.join();
-    require(pool.settleWaits() == 2 && pool.settleAdmissions() == 1,
-        "the second wait admitted");
+    require(pool.settleWaits() == 2 && pool.settleAdmissions() == 1, "the second wait admitted");
     pool.release(40 * page);
 }
 
-void aLedgerThatFallsTooSlowlyEndsAtTheBound()
-{
+void aLedgerThatFallsTooSlowlyEndsAtTheBound() {
     /* The ledger keeps falling, a page every 5 ms, and would take longer than
      * the bound to show the room for 80 pages. */
     Accounts accounts;
@@ -572,7 +527,7 @@ void aLedgerThatFallsTooSlowlyEndsAtTheBound()
     DeviceMemoryPool pool = makePool(accounts);
     takeAReading(pool);
     accounts.metal.bytes = 10 * page;
-    std::atomic<bool> stop {};
+    std::atomic<bool> stop{};
     std::thread ledger([&] {
         while (!stop && accounts.ledger.bytes > 10 * page) {
             std::this_thread::sleep_for(5ms);
@@ -585,14 +540,12 @@ void aLedgerThatFallsTooSlowlyEndsAtTheBound()
     stop = true;
     ledger.join();
     require(!admitted, "a ledger that is too slow refuses");
-    require(waited >= DeviceMemoryPool::settleLimit,
-        "the pool waited out its bound");
+    require(waited >= DeviceMemoryPool::settleLimit, "the pool waited out its bound");
     require(pool.settleWaits() == 1 && pool.settleAdmissions() == 0,
         "the wait was counted and did not admit");
 }
 
-void aWaitEndsWhenAnotherTakesTheRoom()
-{
+void aWaitEndsWhenAnotherTakesTheRoom() {
     /* The pool waits for the ledger to repay 80 pages and for room for 50.
      * Another consumer then takes 50 pages of Metal's counter, so the room is
      * gone however the ledger falls, and the wait ends without running out
@@ -612,14 +565,12 @@ void aWaitEndsWhenAnotherTakesTheRoom()
     const auto waited = std::chrono::steady_clock::now() - begun;
     other.join();
     require(!admitted, "the room was taken");
-    require(waited < DeviceMemoryPool::settleLimit,
-        "the wait ended when the room was gone");
+    require(waited < DeviceMemoryPool::settleLimit, "the wait ended when the room was gone");
     require(pool.settleWaits() == 1 && pool.settleAdmissions() == 0,
         "the pool waited while the room could still come");
 }
 
-void theWaitHoldsNoLock()
-{
+void theWaitHoldsNoLock() {
     /* While one thread waits for the ledger, another reads the usage and
      * returns a reservation: the wait holds no lock of the pool. The ledger
      * keeps falling, so the wait lasts about 30 ms. */
@@ -629,8 +580,8 @@ void theWaitHoldsNoLock()
     DeviceMemoryPool pool = makePool(accounts);
     require(pool.reserve(5 * page), "a reservation to give back");
     accounts.metal.bytes = 10 * page;
-    std::atomic<bool> admitted {};
-    std::atomic<bool> stop {};
+    std::atomic<bool> admitted{};
+    std::atomic<bool> stop{};
     std::thread waiter([&] { admitted = pool.reserve(50 * page); });
     while (pool.settleWaits() == 0)
         std::this_thread::yield();
@@ -652,8 +603,7 @@ void theWaitHoldsNoLock()
     require(admitted, "the waiter is admitted once the ledger follows");
 }
 
-void importsDoNotFillThePool()
-{
+void importsDoNotFillThePool() {
     /* A guest's host-visible allocations are shared-memory segments the
      * driver imports, and Metal counts every one of them. The pool charges
      * what is made for the GPU: 50 of the counter's 90 pages are an import,
@@ -665,8 +615,7 @@ void importsDoNotFillThePool()
     auto accounted = [&] {
         const std::uint64_t lent = imported.bytes.load();
         const std::uint64_t footprint = ledger.bytes.load();
-        return uml::gpu::accountedGpuBytes(
-            metal.bytes.load(), lent, footprint, footprint);
+        return uml::gpu::accountedGpuBytes(metal.bytes.load(), lent, footprint, footprint);
     };
     DeviceMemoryPool pool(100 * page, accounted, page);
     metal.bytes = 90 * page;
@@ -676,15 +625,17 @@ void importsDoNotFillThePool()
     require(pool.refusals() == 0, "nothing was refused");
     metal.bytes += 60 * page;
     pool.release(60 * page);
-    require(pool.usage() == 100 * page, "the made allocation replaces its "
-                                        "reservation");
+    require(pool.usage() == 100 * page,
+        "the made allocation replaces its "
+        "reservation");
     require(!pool.reserve(page), "a pool full of made memory refuses");
 
     /* An import that is freed leaves the pool as it was. */
     metal.bytes -= 50 * page;
     imported.bytes = 0;
-    require(pool.usage() == 100 * page, "freeing an import changes nothing "
-                                        "that was charged");
+    require(pool.usage() == 100 * page,
+        "freeing an import changes nothing "
+        "that was charged");
 
     /* The ledger holds what the counter omits. */
     ledger.bytes = 95 * page;
@@ -695,8 +646,7 @@ void importsDoNotFillThePool()
 
 } // namespace
 
-int main()
-{
+int main() {
     accountedBytesCountOnlyWhatTheSystemCounts();
     importsDoNotFillThePool();
     admitsWhatFits();

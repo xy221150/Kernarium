@@ -354,36 +354,58 @@ struct MemoryPolicyTests {
     /// end at 9152, the ceiling of an iOS device's window.
     static let defaultFixtures: [(limitMiB: Int, bounds: [Int], defaults: [Int], safe: [Int])] = [
         // Below 1.5 GiB the bound wins: the default is never above what the picker offers.
-        (1536, [960, 960, 960, 960, 960, 960, 960, 896], [960, 960, 960, 960, 960, 960, 960, 896],
-            [960, 960, 960, 960, 960, 960, 960, 896]),
-        (2048, [1472, 1472, 1408, 1408, 1408, 1408, 1408, 1344], [1472, 1472, 1408, 1408, 1408, 1408, 1408, 1344],
-            [1472, 1472, 1408, 1408, 1408, 1408, 1408, 1344]),
+        (
+            1536, [960, 960, 960, 960, 960, 960, 960, 896], [960, 960, 960, 960, 960, 960, 960, 896],
+            [960, 960, 960, 960, 960, 960, 960, 896]
+        ),
+        (
+            2048, [1472, 1472, 1408, 1408, 1408, 1408, 1408, 1344], [1472, 1472, 1408, 1408, 1408, 1408, 1408, 1344],
+            [1472, 1472, 1408, 1408, 1408, 1408, 1408, 1344]
+        ),
         // The lower clamp: the conservative 1216 to 1024 MiB come up to 1536, under the bound.
-        (2304, [1728, 1728, 1664, 1664, 1600, 1600, 1600, 1600], Array(repeating: 1536, count: 8),
-            Array(repeating: 1536, count: 8)),
+        (
+            2304, [1728, 1728, 1664, 1664, 1600, 1600, 1600, 1600], Array(repeating: 1536, count: 8),
+            Array(repeating: 1536, count: 8)
+        ),
         // An iPad mini 6's 2867 MiB: 1.5 GiB at every count, 2 GiB still on the picker.
-        (2867, [2304, 2304, 2240, 2240, 2176, 2176, 2176, 2176], Array(repeating: 1536, count: 8),
-            Array(repeating: 1536, count: 8)),
-        (3584, [3008, 3008, 2944, 2944, 2880, 2880, 2880, 2880], Array(repeating: 2048, count: 8),
-            Array(repeating: 2048, count: 8)),
-        (4096, [3520, 3520, 3456, 3456, 3392, 3392, 3392, 3392], Array(repeating: 2560, count: 8),
-            Array(repeating: 2560, count: 8)),
+        (
+            2867, [2304, 2304, 2240, 2240, 2176, 2176, 2176, 2176], Array(repeating: 1536, count: 8),
+            Array(repeating: 1536, count: 8)
+        ),
+        (
+            3584, [3008, 3008, 2944, 2944, 2880, 2880, 2880, 2880], Array(repeating: 2048, count: 8),
+            Array(repeating: 2048, count: 8)
+        ),
+        (
+            4096, [3520, 3520, 3456, 3456, 3392, 3392, 3392, 3392], Array(repeating: 2560, count: 8),
+            Array(repeating: 2560, count: 8)
+        ),
         // A limit that offers 4096 at one to three vCPUs only: the default keeps the GPU 992 MiB at every count,
         // 2560 where the safe size is 3584 at one and two and 3072 after.
-        (4700, [4160, 4096, 4096, 4032, 4032, 4032, 3968, 3968], Array(repeating: 2560, count: 8),
-            [3584, 3584, 3072, 3072, 3072, 3072, 3072, 3072]),
+        (
+            4700, [4160, 4096, 4096, 4032, 4032, 4032, 3968, 3968], Array(repeating: 2560, count: 8),
+            [3584, 3584, 3072, 3072, 3072, 3072, 3072, 3072]
+        ),
         // A limit that offers more than 4096 everywhere: 3584 MiB would leave the GPU 665 to 838 MiB, so a new guest
         // gets 3072 and the safe size stays at 3584.
-        (5120, [4544, 4544, 4480, 4480, 4416, 4416, 4416, 4416], Array(repeating: 3072, count: 8),
-            Array(repeating: 3584, count: 8)),
+        (
+            5120, [4544, 4544, 4480, 4480, 4416, 4416, 4416, 4416], Array(repeating: 3072, count: 8),
+            Array(repeating: 3584, count: 8)
+        ),
         // The default's upper clamp, 4096: the safe size and the bound go on above it.
-        (6144, [5568, 5568, 5504, 5504, 5440, 5440, 5440, 5440], Array(repeating: 4096, count: 8),
-            Array(repeating: 4608, count: 8)),
-        (8192, [7616, 7616, 7552, 7552, 7488, 7488, 7488, 7488], Array(repeating: 4096, count: 8),
-            Array(repeating: 6656, count: 8)),
+        (
+            6144, [5568, 5568, 5504, 5504, 5440, 5440, 5440, 5440], Array(repeating: 4096, count: 8),
+            Array(repeating: 4608, count: 8)
+        ),
+        (
+            8192, [7616, 7616, 7552, 7552, 7488, 7488, 7488, 7488], Array(repeating: 4096, count: 8),
+            Array(repeating: 6656, count: 8)
+        ),
         // A limit that leaves more than the device's window admits: the bound is the window's, 9152.
-        (12288, Array(repeating: 9152, count: 8), Array(repeating: 4096, count: 8),
-            Array(repeating: 8704, count: 8)),
+        (
+            12288, Array(repeating: 9152, count: 8), Array(repeating: 4096, count: 8),
+            Array(repeating: 8704, count: 8)
+        ),
         // No limit (the Simulator): the whole range, and nothing to warn about above the default's 4096 but the
         // graphics memory.
         (0, Array(repeating: 9152, count: 8), Array(repeating: 4096, count: 8), Array(repeating: 9152, count: 8)),
@@ -448,8 +470,12 @@ struct MemoryPolicyTests {
         var askedDefault: [Int] = []
         let policy = MemoryPolicy(
             processorCount: 3,
-            bound: { count in askedBound.append(count); return 4096 - count * 128 },
-            defaultMemory: { count in askedDefault.append(count); return 2048 - count * 64 }
+            bound: { count in
+                askedBound.append(count); return 4096 - count * 128
+            },
+            defaultMemory: { count in
+                askedDefault.append(count); return 2048 - count * 64
+            }
         )
         #expect(askedBound == [1, 2, 3] && askedDefault == [1, 2, 3])
         #expect(policy.maximumMiB(vCPUs: 2) == 3840)
@@ -587,8 +613,12 @@ struct MemoryPolicyTests {
         let policy = MemoryPolicy(
             processorCount: 3,
             bound: { _ in 4096 }, defaultMemory: { _ in 2048 },
-            safeMemory: { safeAsked.append($0); return 3072 },
-            graphicsMemory: { memory, count in graphicsAsked += 1; return memory - count }
+            safeMemory: {
+                safeAsked.append($0); return 3072
+            },
+            graphicsMemory: { memory, count in
+                graphicsAsked += 1; return memory - count
+            }
         )
         #expect(safeAsked == [1, 2, 3])
         #expect(graphicsAsked == 3 * 57, "57 sizes of the runtime's range at 3 counts")
@@ -619,7 +649,9 @@ struct MemoryPolicyTests {
                 // The iPad mini 6's 534 MiB for the default guest and 352 MiB at the floor.
                 memory <= 1536 ? 534 : 352
             },
-            cameraReserve: { _ in reserveAsked += 1; return 106 }
+            cameraReserve: { _ in
+                reserveAsked += 1; return 106
+            }
         )
         #expect(reserveAsked == 2 * 57, "once for every budget of the table")
         // Camera off, or blocked: the budget itself.
@@ -675,7 +707,8 @@ struct MemoryPolicyTests {
                 let pool = withCamera.graphicsMemoryMiB(forMemory: mib, vCPUs: count, cameraLive: true) ?? 0
                 #expect(
                     (withCamera.risk(mib, vCPUs: count, cameraLive: true) == .graphics)
-                        == (pool < Limits.minimumDefaultGraphicsMemoryMiB && withCamera.isAboveDefault(mib, vCPUs: count)),
+                        == (pool < Limits.minimumDefaultGraphicsMemoryMiB
+                            && withCamera.isAboveDefault(mib, vCPUs: count)),
                     "\(mib) MiB at \(count) vCPUs")
             }
         }
@@ -697,7 +730,9 @@ struct MemoryPolicyTests {
             graphicsMemory: { memory, count in MemoryPolicyTests.fallingGraphics(memory, count) },
             cameraReserve: { _ in 154 }
         )
-        let exact = ceiling.withCameraReserve { _ in asked += 1; return 56 }
+        let exact = ceiling.withCameraReserve { _ in
+            asked += 1; return 56
+        }
         #expect(asked == 2 * 57, "once for every budget of the table, as at the start")
         // The pool while Camera is live: the budget less the layout's own figure.
         #expect(ceiling.graphicsMemoryMiB(forMemory: 3072, vCPUs: 1, cameraLive: true) == 1010)
@@ -724,8 +759,9 @@ struct MemoryPolicyTests {
         #expect(exact.withCameraReserve { _ in 56 } == exact)
         #expect(ceiling.withCameraReserve { _ in 154 } == ceiling)
         let none = ceiling.withCameraReserve { _ in 0 }
-        #expect(none.graphicsMemoryMiB(forMemory: 3072, vCPUs: 1, cameraLive: true)
-            == none.graphicsMemoryMiB(forMemory: 3072, vCPUs: 1))
+        #expect(
+            none.graphicsMemoryMiB(forMemory: 3072, vCPUs: 1, cameraLive: true)
+                == none.graphicsMemoryMiB(forMemory: 3072, vCPUs: 1))
         #expect(none.graphicsLineMiB(vCPUs: 1, cameraLive: true) == none.graphicsLineMiB(vCPUs: 1))
         // A policy without the host's estimate has no budgets to take it from.
         let plain = MemoryPolicy(maximumsMiB: [4096]).withCameraReserve { _ in 154 }
@@ -738,7 +774,9 @@ struct MemoryPolicyTests {
     }
 
     @Test func theGraphicsWordsSayItIsSeparateAndWhereGamesRunShort() {
-        #expect(GraphicsMemoryWarning.separateNote.contains("separate") && GraphicsMemoryWarning.separateNote.contains("RAM"))
+        #expect(
+            GraphicsMemoryWarning.separateNote.contains("separate")
+                && GraphicsMemoryWarning.separateNote.contains("RAM"))
         #expect(GraphicsMemoryWarning.note(aboveMiB: 3072) == "Above 3 GiB, games may run out of graphics memory.")
         #expect(GraphicsMemoryWarning.note(aboveMiB: 3328) == "Above 3.25 GiB, games may run out of graphics memory.")
     }
@@ -793,9 +831,12 @@ struct MemoryPolicyTests {
             let line = fourGiB.graphicsLineMiB(vCPUs: count)
             #expect(line >= fourGiB.defaultMemoryMiB(vCPUs: count) && line <= fourGiB.safeMemoryMiB(vCPUs: count))
             for mib in fourGiB.stops(vCPUs: count) where mib <= fourGiB.safeMemoryMiB(vCPUs: count) {
-                let short = (fourGiB.graphicsMemoryMiB(forMemory: mib, vCPUs: count) ?? 0) < Limits.minimumDefaultGraphicsMemoryMiB
+                let short =
+                    (fourGiB.graphicsMemoryMiB(forMemory: mib, vCPUs: count) ?? 0)
+                    < Limits.minimumDefaultGraphicsMemoryMiB
                 #expect(
-                    (fourGiB.risk(mib, vCPUs: count) == .graphics) == (short && fourGiB.isAboveDefault(mib, vCPUs: count)),
+                    (fourGiB.risk(mib, vCPUs: count) == .graphics)
+                        == (short && fourGiB.isAboveDefault(mib, vCPUs: count)),
                     "\(mib) MiB at \(count) vCPUs")
             }
         }
@@ -875,7 +916,9 @@ struct MemoryPolicyTests {
         var asked: [Int] = []
         _ = MemoryPolicy(
             processorCount: 3, bound: { _ in 4096 }, defaultMemory: { _ in 3072 },
-            defaultHoldsGraphics: { asked.append($0); return $0 == 2 }
+            defaultHoldsGraphics: {
+                asked.append($0); return $0 == 2
+            }
         )
         #expect(asked == [1, 2, 3])
     }
