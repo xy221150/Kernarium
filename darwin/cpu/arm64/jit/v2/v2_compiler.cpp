@@ -424,6 +424,21 @@ void lower_data_processing(UnitBuilder& unit, std::uint32_t word, const Shape& s
     const unsigned ra = (word >> 10) & 31U;
     const unsigned rm = (word >> 16) & 31U;
     const auto host_rd = registers.destination(shape.rd, rd, shape.rd_read);
+    /* MOV aliases ORR with XZR or ADD #0 with SP. A frame load or store
+     * can do the copy itself. W copies still have to clear the upper half. */
+    if ((word & 0xffe0'ffe0U) == 0xaa00'03e0U || (word & 0xffff'fc00U) == 0x9100'0000U) {
+        const auto source = shape.rd == Role::stack ? rn : rm;
+        if (rd == source || host_rd == host_zero)
+            return;
+        if (is_virtual(rd)) {
+            unit.store_guest(registers.source(shape.rd, source), rd);
+            return;
+        }
+        if (is_virtual(source)) {
+            unit.load_guest(host_rd, source);
+            return;
+        }
+    }
     const auto host_rn = registers.source(shape.rn, rn);
     const auto host_rm = registers.source(shape.rm, rm);
     const auto host_ra = registers.source(shape.ra, ra);

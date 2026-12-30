@@ -12,6 +12,8 @@ means the work improved understanding without justifying a product change.
 
 | Attempt | Disposition and lesson |
 | --- | --- |
+| Look up scalar, vector and same-base metadata together | Kept. One lookup per selected entry reduced translation work on mixed blocks. |
+| Reuse an address translation across LDAR and STLR | Kept when the base survives. The ordered transfer still performs its own probe. |
 | Template-owned adjacent scalar result forwarding | Accepted as the default (`BuildOptions` can disable it per program for controls). Probes ran two to three times faster, full workloads only showed coverage; a mechanism control must match both code layout and data addresses. |
 | Template-owned adjacent SIMD/FP result forwarding | Accepted beside scalar forwarding, with no new hot-path copies. Gains were small against shared-host variation, so coverage is not a broad speedup claim. |
 | Combined scalar/SIMD dependency coverage | Measured. Broad contract coverage did not imply frequent adjacent dependencies; coverage counts execution-weighted opportunities, not speedup. The diagnostic was removed. |
@@ -555,6 +557,7 @@ often a fast path is taken before assuming its cost is the thing to reduce.
 
 | Attempt | Disposition and lesson |
 | --- | --- |
+| Size CPU staging from the damaged rectangle | Kept. Small readbacks avoid a full-frame allocation and growing the buffer can discard the old pixels first. |
 | Separate CGL/OpenGL and mobile renderer paths | Replaced by one authenticated host GL provider across Apple products, now Mesa Zink over KosmicKrisp. |
 | Complete GLES 3.2 through existing APIs | Accepted once the host provider became Zink over KosmicKrisp: Virgl on its desktop GL 4.6 context gives the guest OpenGL ES 3.2 and the Android extension pack through Metal ([`../android/lineage-24/README.md`](../android/lineage-24/README.md#graphics)). |
 | Add Vulkan by pairing Venus with MoltenVK | Not implemented. MoltenVK does not supply the missing Virtio-GPU blob/shared-memory protocol, synchronization, or lifetime model. |
@@ -869,6 +872,7 @@ Compilation, dispatch, and linking costs were evaluated in host instructions per
 
 | Attempt | Disposition and lesson |
 | --- | --- |
+| Use a frame load or store directly for A64 register moves | Kept for a small reduction in code size on the Android scene. A 64-bit self-copy needs no host instruction, while a 32-bit copy must clear the upper half. |
 | Take a compilation's working containers (the emitter's word, label and patch lists, the compilers' cold-path lists) from a per-executor bump arena | Accepted. Moving per-block temporary containers into a resettable per-executor bump arena (with heap fallback) eliminated per-block heap allocations, produced identical code, and cut Android boot host instructions substantially. Allocator overhead, not emission, dominated compilation. |
 | Resolve the thread-local cells that every block run set or read (the active host capabilities, the store participant, the note of an IC IVAU at an unmapped address) once per entry loop | Accepted. Resolving Apple thread-local variables once per entry loop instead of per block dispatch cut retired instructions per entry, though wall time moved less because the calls were well predicted. |
 | Read the host capabilities once per compilation, not at each lowering | Accepted, small. Capturing host capabilities once per compilation removed repeated thread-local calls during A64 lowering and sped A64 compile time with identical emitted code. |
@@ -1121,6 +1125,7 @@ Shrank AArch32/T32 gadget stream words by about a fifth while keeping Geekbench 
 
 | Attempt | Disposition and lesson |
 | --- | --- |
+| Record a slot only when ownership changes | Kept. Replacing a translation within one address space could fill its retirement list with duplicates and force a full scan. |
 | Batch arm64 slot releases by shard and use unfair x86-64 link-shard locks to reduce contention during concurrent generation retirement | Accepted. Host tests bound arm64 retirement to one acquisition per occupied shard. Filter stale slots before grouping and rebuild an overflowed list outside shard locks. |
 | Calibrate the activity clock to preserve shared translations across host counter rates | Accepted. An Android boot recorded fewer retired translations and fewer retranslations after retirement. The counter rate varies by chip, and only CNTFRQ_EL0 reports it. |
 

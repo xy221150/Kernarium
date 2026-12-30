@@ -1274,6 +1274,42 @@ void the_guest_registers_of_the_frame_are_read_and_written_in_place() {
     require(cpu.registers[29] == 0xffff'ffff'1234'ffffULL);
 }
 
+/* A 64-bit MOV needs just the transfers to and from the frame. A self
+ * copy or a write to XZR still retires even when it emits no word. */
+void register_moves_use_the_frame_transfers_directly() {
+    const std::vector<std::uint32_t> words{
+        0x9100'03fdU, // mov x29, sp
+        0xaa1d'03f2U, // mov x18, x29
+        0xaa12'03e0U, // mov x0, x18
+        0xaa01'03f7U, // mov x23, x1
+        0x9100'02ffU, // mov sp, x23
+        0xaa1f'03f7U, // mov x23, xzr
+        0xaa12'03f2U, // mov x18, x18
+        0xaa1d'03ffU, // mov xzr, x29
+    };
+    Runner runner;
+    auto cpu = state();
+    cpu.nzcv = 0xa000'0000U;
+    const auto before = cpu;
+    require(runner.run(words, cpu).retired == words.size());
+    require(cpu.registers[29] == before.sp && cpu.registers[18] == before.sp &&
+        cpu.registers[0] == before.sp && cpu.sp == before.registers[1]);
+    require(cpu.registers[23] == 0 && cpu.nzcv == before.nzcv);
+    v2::UnitBuilder unit{unit_pc, words.size()};
+    v2::lower_unit(unit, words);
+    require(unit.ok());
+    /* Seven transfers and the same charge and exits as seven plain adds. */
+    const std::vector<std::uint32_t> adds(7, 0x9100'0400U);
+    v2::UnitBuilder plain{unit_pc, adds.size()};
+    v2::lower_unit(plain, adds);
+    require(plain.ok() && unit.here() == plain.here());
+
+    /* A W self copy must clear the high half. A shifted ORR keeps its shift. */
+    runner.run({0x2a12'03f2U, 0xaa12'07fdU}, cpu);
+    require(cpu.registers[18] == static_cast<std::uint32_t>(before.sp));
+    require(cpu.registers[29] == 2 * cpu.registers[18]);
+}
+
 /* The second operand of a conditional compare with an immediate is the
  * immediate, even where its value names a register the frame holds, and the
  * flags it sets are the word's own. */
@@ -1972,6 +2008,7 @@ int main() {
     a_run_with_a_side_exit_rolls_back_through_a_clrex();
     register_31_is_the_zero_register_or_the_stack_pointer_by_form();
     the_guest_registers_of_the_frame_are_read_and_written_in_place();
+    register_moves_use_the_frame_transfers_directly();
     a_conditional_compare_immediate_is_no_register();
     register_conditional_compare_reads_both_produced_operands();
     the_link_register_is_written_after_the_target_is_read();
