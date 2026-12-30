@@ -82,13 +82,15 @@ guest Mesa -> Virtio-GPU/Virgl -> vhost-user -> virglrenderer
   (`deferred_fences.hpp`) and non-blocking pending queue notifications; state
   mutations wait for deferred fences, and a refused command fails alone. AppKit
   and UIKit share the Metal presentation layer, presenting exported Metal
-  textures directly when shapes match and using CPU readback otherwise (Venus
-  scanouts stay native Metal textures). A scanout whose texture is still busy
-  keeps the previous picture and is presented, with no readback, once the
-  texture is ready; a picture held back for 100 ms while flushes of it keep
+  textures directly when dimensions and colour layouts match and using CPU
+  readback otherwise (Venus scanouts stay native Metal textures).
+  A busy texture leaves the previous picture on screen until ready.
+  A picture held back for 100 ms while flushes of it keep
   arriving makes the next flush wait for the GPU to finish it, for a frame
   (about 16 ms) at most and never for work still on a driver thread: a
-  picture not done by then stays held, and the next wait is 100 ms away. iOS presents on guest flush at 60 Hz,
+  picture not done by then stays held, and the next wait is 100 ms away.
+  The [device](../darwin/device/gpu/README.md#scanout-of-a-busy-texture)
+  owns the retry policy. iOS presents on guest flush at 60 Hz,
   or display-link paced at 120 Hz when granted (`present_pacer.hpp`,
   [Display refresh rate](../Kernarium/README.md#display-refresh-rate)). VNC is
   a macOS diagnostic consumer with asynchronous readback when connected;
@@ -170,8 +172,9 @@ What the guest is told must match what the host can run:
   default) updates the Virtio-GPU mode once per distinct settled size.
 - Applied guest modes are authoritative: macOS resizes its window to match; iOS
   and VNC aspect-fit inside their view/framebuffer (also when auto-resize is
-  off). CPU readback copies allocate lazily and fail with OOM on allocation
-  failure.
+  off). CPU readback staging grows with the damaged area up to a full frame.
+  The last 2D resource releases the upload staging. Allocation failures are
+  reported as out of memory.
 - Rendering and input share one centered aspect-fit rectangle; letterbox
   touches only pass as part of gestures begun inside it, and mode changes
   release held buttons and contacts.
@@ -373,6 +376,7 @@ shrinks advertised heaps and budgets to its headroom.
   waits briefly for the ledger when memory was recently freed). Command,
   descriptor and query pools, pipelines, presentation/VNC/decoder surfaces and
   a device's initial geometry heap floor are counted but never refused.
+  The pool rechecks room under the reclaim lock before evicting driver caches.
 - **OpenGL refusals:** Refused resources reclaim finished context work and
   host driver caches and retry once (`virgl_renderer.cpp`, Mesa `u_reclaim`),
   then fail with `ENOMEM` / `GL_OUT_OF_MEMORY` without corrupting existing

@@ -648,10 +648,11 @@ private:
     std::vector<std::uint32_t> blobMappingOwners_;
     std::unordered_set<std::uint32_t> contexts_;
     std::unordered_set<std::uint32_t> venusContexts_;
+    /* Scratch for atomic uploads, released with the last 2D resource. */
     std::vector<std::uint8_t> transferStaging_;
-    /* A Virgl scanout's CPU readback. The first flush that reads back sizes
-     * it to the whole scanout; it is released when the scanout changes size,
-     * becomes a 2D or native Metal scanout, or is disabled. */
+    /* A Virgl scanout's CPU readback grows with the damage and is released
+     * when the scanout changes size, becomes a 2D or native Metal scanout,
+     * or is disabled. */
     std::vector<std::uint8_t> readbackStaging_;
     const std::atomic_bool* stopRequested_ {};
     std::uint64_t displayGeneration_ {};
@@ -702,6 +703,7 @@ private:
         FrameDescription description {};
         /* When the resource was first held back without being shown. */
         std::chrono::steady_clock::time_point firstHeldAt {};
+        bool retriedReadback {};
     };
     std::optional<PendingScanout> pendingScanout_;
     void* scanoutMapping_ {};

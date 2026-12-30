@@ -126,8 +126,10 @@ compile, the renderer answers `EAGAIN`. The device then answers the flush as
 success, keeps the previous picture, and records the flush as pending: the
 resource, the union of the damage since, and the frame's description. The
 transport thread retries it every 500 µs for as long as one is pending
-(`pollPendingScanout`) and presents it as a flush would, with no readback. A
-scanout change, a removal of the resource and a reset drop it.
+(`pollPendingScanout`). Once ready it follows the normal presentation path.
+If CPU readback runs out of memory it gets one more poll. A refused new
+flush leaves the old damage pending. A scanout change, a removal of the
+resource and a reset drop it.
 
 ## Scanout textures
 

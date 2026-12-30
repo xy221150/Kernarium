@@ -470,6 +470,29 @@ std::optional<std::size_t> pixelBufferSize(
     return pixels * protocol::gpuBytesPerPixel;
 }
 
+/* The previous pixels are never inputs. Release them before growing so a
+ * large transfer need not fit beside the last one, and cap geometric growth
+ * at the image size. Both callers have checked that the rectangle fits. */
+std::span<std::uint8_t> pixelStaging(std::vector<std::uint8_t>& storage,
+    std::size_t bytes, std::size_t imageBytes)
+{
+    if (storage.size() < bytes) {
+        const auto grown = storage.size() + std::min(storage.size(), imageBytes - storage.size());
+        std::vector<std::uint8_t>().swap(storage);
+        storage.resize(std::max(bytes, grown));
+    }
+    return std::span(storage).first(bytes);
+}
+
+/* The reply already holds the guest's fence. Reporting a failed transfer
+ * or scanout must still work when no further allocation can succeed. */
+std::vector<std::uint8_t> errorReply(std::vector<std::uint8_t> reply,
+    protocol::GpuResponse error) noexcept
+{
+    std::memcpy(reply.data() + offsetof(protocol::GpuControlHeader, type), &error, sizeof(error));
+    return reply;
+}
+
 std::optional<protocol::GpuRectangle> intersectRectangles(
     const protocol::GpuRectangle& first,
     const protocol::GpuRectangle& second)
@@ -854,22 +877,18 @@ protocol::GpuResponse VirtioGpuDevice::presentReadback(
         static_cast<std::size_t>(fallbackDamage.width) *
         protocol::gpuBytesPerPixel;
     try {
-        /* The first readback of a scanout sizes the staging to all of it,
-         * and later ones reuse it until the scanout changes. A scanout that
-         * the display always takes as a Metal texture never allocates it. */
-        if (readbackStaging_.size() != *stagingBytes)
-            readbackStaging_.resize(*stagingBytes);
-        const auto readback = std::span<std::uint8_t>(readbackStaging_)
-            .first(*readbackBytes);
-        if (UML_GPU_RENDERER.readResourceRectangle(
-                resourceId,
-                readback,
-                fallbackDamage.x,
-                fallbackDamage.y,
-                fallbackDamage.width,
-                fallbackDamage.height) != 0) {
+        const auto readback = pixelStaging(readbackStaging_, *readbackBytes, *stagingBytes);
+        const int result = UML_GPU_RENDERER.readResourceRectangle(
+            resourceId,
+            readback,
+            fallbackDamage.x,
+            fallbackDamage.y,
+            fallbackDamage.width,
+            fallbackDamage.height);
+        if (result == ENOMEM || result == -ENOMEM)
+            return protocol::GpuResponse::errorOutOfMemory;
+        if (result != 0)
             return protocol::GpuResponse::errorUnspecified;
-        }
         UML_GPU_DISPLAY.update(
             std::span<const std::uint8_t>(readback),
             fallbackDamage.width,
@@ -915,7 +934,7 @@ protocol::GpuResponse VirtioGpuDevice::presentVirglScanout(
     const VirglScanoutSource& source,
     const protocol::GpuRectangle& flushed,
     const FrameDescription& description,
-    [[maybe_unused]] bool fromPoll)
+    bool fromPoll)
 {
     protocol::GpuRectangle damage = flushed;
     /* What earlier flushes of this scanout changed and were held back is shown
@@ -952,15 +971,16 @@ protocol::GpuResponse VirtioGpuDevice::presentVirglScanout(
     }
     if (textureResult == EAGAIN) {
         holdPendingScanout(resourceId, damage, description);
+        if (!fromPoll)
+            pendingScanout_->retriedReadback = false;
         return protocol::GpuResponse::okNoData;
     }
     if (textureResult == 0 &&
         (nativeTexture.width != source.width ||
          nativeTexture.height != source.height ||
-         (source.blob &&
-          (scanoutOffset_ != 0 ||
-           formatLayout(nativeTexture.format) !=
-               formatLayout(static_cast<std::uint32_t>(source.format)))))) {
+         (source.blob && scanoutOffset_ != 0) ||
+         formatLayout(nativeTexture.format) !=
+             formatLayout(static_cast<std::uint32_t>(source.format)))) {
         textureResult = EINVAL;
     }
     const auto outcome = textureResult == 0
@@ -987,8 +1007,11 @@ protocol::GpuResponse VirtioGpuDevice::presentVirglScanout(
         return protocol::GpuResponse::okNoData;
     }
 #endif
-    pendingScanout_.reset();
-    return presentReadback(resourceId, source.format, damage, description);
+    const auto result = presentReadback(resourceId, source.format, damage, description);
+    // A refused new flush cannot retire damage we already acknowledged.
+    if (fromPoll || result == protocol::GpuResponse::okNoData)
+        pendingScanout_.reset();
+    return result;
 }
 
 void VirtioGpuDevice::pollPendingScanout() noexcept
@@ -1021,15 +1044,21 @@ void VirtioGpuDevice::pollPendingScanout() noexcept
         pendingScanout_.reset();
         return;
     }
-    /* A flush that finds the texture still busy leaves itself pending; any
-     * other outcome ends it, and a failure is the next flush's to answer. */
+    /* The guest already got success for this flush. A static frame may be
+     * its last, so give a readback refused for memory one more poll. Only
+     * another guest flush replenishes the retry. Never wait on this thread. */
     try {
-        (void)presentVirglScanout(
+        const auto result = presentVirglScanout(
             pending.resourceId,
             source,
             pending.damage,
             pending.description,
             true);
+        if (result == protocol::GpuResponse::errorOutOfMemory &&
+            !pending.retriedReadback) {
+            pendingScanout_ = pending;
+            pendingScanout_->retriedReadback = true;
+        }
     } catch (...) {
         pendingScanout_.reset();
     }
@@ -1598,7 +1627,7 @@ void VirtioGpuDevice::reset() noexcept
     std::fill(blobMappingOwners_.begin(), blobMappingOwners_.end(),
         protocol::invalidResourceId);
     resources_.clear();
-    transferStaging_.clear();
+    std::vector<std::uint8_t>().swap(transferStaging_);
     std::vector<std::uint8_t>().swap(readbackStaging_);
     displayGeneration_ = 0;
     reportedDisplayGeneration_ = 0;
@@ -3389,6 +3418,8 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
                 *header, protocol::GpuResponse::errorInvalidParameter);
         auto success = response(*header, protocol::GpuResponse::okNoData);
         if (resources_.erase(reference->resourceId) != 0) {
+            if (resources_.empty())
+                std::vector<std::uint8_t>().swap(transferStaging_);
             if (scanoutResource_ == reference->resourceId) {
                 clearScanout();
             }
@@ -3545,12 +3576,12 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
             static_cast<std::size_t>(transfer->rectangle.width) *
             protocol::gpuBytesPerPixel;
         auto success = response(*header, protocol::GpuResponse::okNoData);
+        std::span<std::uint8_t> staging;
         try {
-            transferStaging_.resize(
-                rowBytes * static_cast<std::size_t>(
-                    transfer->rectangle.height));
+            staging = pixelStaging(transferStaging_,
+                rowBytes * transfer->rectangle.height, resource.pixels.size());
         } catch (const std::bad_alloc&) {
-            return response(*header, protocol::GpuResponse::errorOutOfMemory);
+            return errorReply(std::move(success), protocol::GpuResponse::errorOutOfMemory);
         }
         const std::uint64_t sourceStride =
             static_cast<std::uint64_t>(resource.width) *
@@ -3569,7 +3600,7 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
             if (!readBacking(
                     resource,
                     sourceOffset,
-                    std::span(transferStaging_).subspan(
+                    staging.subspan(
                         static_cast<std::size_t>(row) * rowBytes,
                         rowBytes))) {
                 return response(
@@ -3584,7 +3615,7 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
                 protocol::gpuBytesPerPixel;
             std::memcpy(
                 resource.pixels.data() + destinationOffset,
-                transferStaging_.data() +
+                staging.data() +
                     static_cast<std::size_t>(row) * rowBytes,
                 rowBytes);
         }
@@ -3650,13 +3681,7 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
             !UML_GPU_DISPLAY.guestScanoutChanged(
                 scanout->rectangle.width,
                 scanout->rectangle.height)) {
-            protocol::GpuControlHeader failure = *header;
-            failure.type = static_cast<std::uint32_t>(
-                protocol::GpuResponse::errorOutOfMemory);
-            failure.flags &=
-                protocol::gpuFlagFence | protocol::gpuFlagInfoRingIndex;
-            std::memcpy(success.data(), &failure, sizeof(failure));
-            return success;
+            return errorReply(std::move(success), protocol::GpuResponse::errorOutOfMemory);
         }
         /* Staging for another size, or for a scanout that never reads back,
          * is only held memory. */
@@ -3747,13 +3772,7 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
                 scanout->rectangle.height)) {
             if (texture != nullptr)
                 UML_GPU_RENDERER.releaseBlobScanout(texture);
-            protocol::GpuControlHeader failure = *header;
-            failure.type = static_cast<std::uint32_t>(
-                protocol::GpuResponse::errorOutOfMemory);
-            failure.flags &=
-                protocol::gpuFlagFence | protocol::gpuFlagInfoRingIndex;
-            std::memcpy(success.data(), &failure, sizeof(failure));
-            return success;
+            return errorReply(std::move(success), protocol::GpuResponse::errorOutOfMemory);
         }
         if (!readback || dimensionsChanged)
             std::vector<std::uint8_t>().swap(readbackStaging_);
@@ -3830,11 +3849,9 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
                     damage.height,
                     description_);
             } catch (const std::bad_alloc&) {
-                return response(
-                    *header, protocol::GpuResponse::errorOutOfMemory);
+                return errorReply(std::move(success), protocol::GpuResponse::errorOutOfMemory);
             } catch (...) {
-                return response(
-                    *header, protocol::GpuResponse::errorUnspecified);
+                return errorReply(std::move(success), protocol::GpuResponse::errorUnspecified);
             }
             return success;
         }
@@ -3868,7 +3885,7 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
                     *damage,
                     description_);
                 result != protocol::GpuResponse::okNoData) {
-                return response(*header, result);
+                return errorReply(std::move(success), result);
             }
             return success;
         }
@@ -3904,7 +3921,7 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
                         *damage,
                         description_);
                     result != protocol::GpuResponse::okNoData) {
-                    return response(*header, result);
+                    return errorReply(std::move(success), result);
                 }
                 return success;
             }
@@ -3979,11 +3996,9 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
                     fallbackDamage.height,
                     description_);
             } catch (const std::bad_alloc&) {
-                return response(
-                    *header, protocol::GpuResponse::errorOutOfMemory);
+                return errorReply(std::move(success), protocol::GpuResponse::errorOutOfMemory);
             } catch (...) {
-                return response(
-                    *header, protocol::GpuResponse::errorUnspecified);
+                return errorReply(std::move(success), protocol::GpuResponse::errorUnspecified);
             }
             return success;
         }

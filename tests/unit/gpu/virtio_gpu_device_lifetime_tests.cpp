@@ -434,6 +434,8 @@ public:
         std::uint32_t width,
         std::uint32_t height) override
     {
+        if (readError != 0)
+            return std::exchange(readError, 0);
         if (reject(Operation::read_resource))
             return EIO;
         failIfRequested(Operation::read_resource);
@@ -839,6 +841,7 @@ public:
     std::size_t lastReadDestinationBytes {};
     const std::uint8_t* lastReadDestination {};
     std::uint8_t readResourceTag {0x5aU};
+    int readError {};
     unsigned resourceMetalTextureCount {};
     bool nativeTextureBusy {};
     unsigned nativeTextureBusyCount {};
@@ -983,7 +986,7 @@ template<typename Request>
 }
 
 [[nodiscard]] protocol::GpuControlHeader responseHeader(
-    const std::vector<std::uint8_t>& response)
+    std::span<const std::uint8_t> response)
 {
     require(response.size() >= sizeof(protocol::GpuControlHeader));
     protocol::GpuControlHeader header {};
@@ -1217,6 +1220,25 @@ AllocationSweep failEachAllocationBeforeDeferral(
     (void)cancel_pending_allocation_failure();
     require(!allocatedMore);
     return result;
+}
+
+/* After the header succeeds, even a second attempt to allocate a reply
+ * would fail. The command must return the refusal in the original header. */
+void requireStagingRefusal(VirtioGpuDevice& device,
+    std::span<const std::uint8_t> request, std::size_t bytes)
+{
+    std::vector<std::uint8_t> reply;
+    ::uml::testing::fail_every_allocation_after(1);
+    try {
+        reply = device.process(request, false);
+    } catch (const std::bad_alloc&) {
+        (void)cancel_pending_allocation_failure();
+        fail("reporting an allocation failure needed another allocation");
+    }
+    (void)cancel_pending_allocation_failure();
+    require(responseType(reply) == protocol::GpuResponse::errorOutOfMemory);
+    require(::uml::testing::last_allocation_failure().size == bytes);
+    require(responseHeader(reply).fenceId == responseHeader(request).fenceId);
 }
 
 [[nodiscard]] protocol::GpuResourceCreate2d create2d(
@@ -2621,6 +2643,19 @@ void rendererExecutionFailuresPreserveDeviceState()
     require(dependencies.readResourceCount == readsBeforeDrop + 1U);
     dependencies.nativeTextures[resource.resourceId].height -= 1U;
 
+    // A texture of the expected size may have red and blue swapped. Only
+    // padding in place of alpha leaves the colour layout unchanged.
+    auto& layout = dependencies.nativeTextures[resource.resourceId].format;
+    layout = static_cast<std::uint32_t>(protocol::GpuFormat::r8g8b8a8Unorm);
+    requireOk(device, requestBytes(flush));
+    require(dependencies.directPresentationCount == presentsBeforeMismatch);
+    require(dependencies.readResourceCount == readsBeforeDrop + 2U);
+    layout = static_cast<std::uint32_t>(protocol::GpuFormat::b8g8r8x8Unorm);
+    requireOk(device, requestBytes(flush));
+    require(dependencies.directPresentationCount == presentsBeforeMismatch + 1U);
+    require(dependencies.readResourceCount == readsBeforeDrop + 2U);
+    layout = resource.format;
+
     /* An unsupported scanout still takes the readback path, and the display is
      * told so. */
     dependencies.directPresentationEnabled = false;
@@ -2782,6 +2817,84 @@ void aTextureNotYetReadyKeepsThePictureUntilItIs()
     requireOk(readbackDevice, requestBytes(flush));
     require(readbackDependencies.readResourceCount == 1);
     require(!readbackDevice.hasPendingScanout());
+}
+
+void aDeferredReadbackSurvivesOneMemoryRefusal()
+{
+    FakeGpuDependencies dependencies;
+    VirtioGpuDevice device {dependencies, noGuestReads, noGuestMappings};
+    const auto resource = create3d(0x32, 16, 16);
+    requireOk(device, requestBytes(resource));
+    auto scanout = newRequest<protocol::GpuSetScanout>(GpuCommand::setScanout);
+    scanout.rectangle = {.x = 2, .y = 2, .width = 8, .height = 8};
+    scanout.scanoutId = protocol::primaryScanoutId;
+    scanout.resourceId = resource.resourceId;
+    requireOk(device, requestBytes(scanout));
+    auto flush = newRequest<protocol::GpuResourceFlush>(GpuCommand::resourceFlush);
+    flush.resourceId = resource.resourceId;
+    flush.rectangle = {.x = 3, .y = 4, .width = 2, .height = 3};
+
+    // A static menu may never flush again. The accepted flush must keep
+    // its damage when the first readback cannot allocate its staging.
+    const auto defer = [&] {
+        dependencies.nativeResourceAvailable = true;
+        dependencies.nativeTextureBusy = true;
+        requireOk(device, requestBytes(flush));
+        require(device.hasPendingScanout());
+        dependencies.nativeTextureBusy = false;
+        dependencies.nativeResourceAvailable = false;
+    };
+    defer();
+    fail_after_allocations(0);
+    device.pollPendingScanout();
+    (void)cancel_pending_allocation_failure();
+    require(::uml::testing::last_allocation_failure().size ==
+        flush.rectangle.width * flush.rectangle.height * protocol::gpuBytesPerPixel,
+        "a partial readback allocated a whole frame");
+    require(device.hasPendingScanout(), "the first allocation failure lost the only frame");
+    require(dependencies.displayUpdateCount == 0, "a failed readback reached the display");
+    device.pollPendingScanout();
+    require(!device.hasPendingScanout() && dependencies.displayUpdateCount == 1);
+    require(dependencies.lastReadX == 3 && dependencies.lastReadY == 4 &&
+        dependencies.lastReadWidth == 2 && dependencies.lastReadHeight == 3);
+
+    defer();
+    dependencies.readError = ENOMEM;
+    device.pollPendingScanout();
+    require(device.hasPendingScanout());
+    dependencies.failAllocationNext(FakeGpuDependencies::Operation::display_update);
+    device.pollPendingScanout();
+    require(!device.hasPendingScanout() && dependencies.displayUpdateCount == 1,
+        "persistent pressure left a polling loop or exposed stale pixels");
+    defer();
+    dependencies.readError = EIO;
+    device.pollPendingScanout();
+    require(!device.hasPendingScanout(), "an I/O error was retried as memory pressure");
+    dependencies.readError = ENOMEM;
+    requireResponse(device, requestBytes(flush), protocol::GpuResponse::errorOutOfMemory);
+    require(!device.hasPendingScanout(), "a refused synchronous flush was replayed");
+    defer();
+    dependencies.readError = ENOMEM;
+    device.pollPendingScanout();
+    scanout.resourceId = protocol::invalidResourceId;
+    requireOk(device, requestBytes(scanout));
+    device.pollPendingScanout();
+    require(!device.hasPendingScanout() && dependencies.displayUpdateCount == 1,
+        "a cleared scanout replayed a stale frame");
+
+    scanout.resourceId = resource.resourceId;
+    requireOk(device, requestBytes(scanout));
+    defer();
+    auto next = flush;
+    next.rectangle = {.x = 6, .y = 6, .width = 1, .height = 1};
+    dependencies.readError = -ENOMEM;
+    requireResponse(device, requestBytes(next), protocol::GpuResponse::errorOutOfMemory);
+    require(device.hasPendingScanout());
+    device.pollPendingScanout();
+    require(!device.hasPendingScanout() && dependencies.displayUpdateCount == 2);
+    require(dependencies.lastReadX == 3 && dependencies.lastReadY == 4 &&
+        dependencies.lastReadWidth == 2 && dependencies.lastReadHeight == 3,
+        "a refused flush changed the damage that was already owed");
 }
 
 /* A guest that draws into the scanout it shows and flushes it again before
@@ -3760,6 +3873,40 @@ void failedTransferDoesNotPartiallyCommitPixels()
     }));
 }
 
+void softwareTransferStagingLivesOnlyWithSoftwareResources()
+{
+    FakeGpuDependencies dependencies;
+    VirtioGpuDevice device {dependencies,
+        [](std::uint64_t, std::span<std::uint8_t> destination) {
+            std::ranges::fill(destination, 0x5aU);
+            return true;
+        },
+        noGuestMappings};
+    const auto create = create2d(0x904);
+    const auto bytes = create.width * create.height * protocol::gpuBytesPerPixel;
+    auto transfer = newRequest<protocol::GpuTransferToHost2d>(
+        GpuCommand::transferToHost2d);
+    transfer.resourceId = create.resourceId;
+    transfer.rectangle = {.width = create.width, .height = create.height};
+    transfer.header.flags = protocol::gpuFlagFence;
+    transfer.header.fenceId = 42;
+    const auto firstTransfer = [&] {
+        requireOk(device, requestBytes(create));
+        requireOk(device, attachBackingRequest(create.resourceId, bytes));
+        requireStagingRefusal(device, requestBytes(transfer), bytes);
+        requireOk(device, requestBytes(transfer));
+        require(responseType(processAllocatingOnlyTheReply(
+                    device, requestBytes(transfer))) == protocol::GpuResponse::okNoData);
+    };
+    firstTransfer();
+    auto unref = newRequest<protocol::GpuResourceReference>(GpuCommand::resourceUnref);
+    unref.resourceId = create.resourceId;
+    requireOk(device, requestBytes(unref));
+    firstTransfer();
+    device.reset();
+    firstTransfer();
+}
+
 void setScanoutReplyFailureDoesNotCommitAllocation()
 {
     FakeGpuDependencies dependencies;
@@ -3859,10 +4006,8 @@ void theGuestScanoutFlagFollowsTheScanout()
     require(!dependencies.guestScanoutActive);
 }
 
-/* A Virgl scanout allocates its readback staging at the first flush that
- * reads back, which is therefore where running out of memory is reported. The
- * staging serves every later readback of that scanout and of page flips at
- * its size, and is released when the scanout changes size or kind. */
+/* Staging grows from the first readback up to a whole frame. Page flips
+ * can reuse it until the scanout changes size or kind. */
 void readbackStagingIsAllocatedByTheFirstReadback()
 {
     FakeGpuDependencies dependencies;
@@ -3897,11 +4042,8 @@ void readbackStagingIsAllocatedByTheFirstReadback()
     const auto requireReadbackAllocates = [&] {
         const auto reads = dependencies.readResourceCount;
         const auto updates = dependencies.displayUpdateCount;
-        fail_after_allocations(1);
-        const auto failed = device.process(requestBytes(flush), false);
-        (void)cancel_pending_allocation_failure();
-        require(responseType(failed) ==
-            protocol::GpuResponse::errorOutOfMemory);
+        requireStagingRefusal(device, requestBytes(flush),
+            scanout.rectangle.width * scanout.rectangle.height * protocol::gpuBytesPerPixel);
         require(dependencies.readResourceCount == reads);
         require(dependencies.displayUpdateCount == updates);
         requireOk(device, requestBytes(flush));
@@ -3922,6 +4064,12 @@ void readbackStagingIsAllocatedByTheFirstReadback()
     };
 
     setScanout(first.resourceId);
+    dependencies.fullCpuFallback = false;
+    flush.rectangle = {.x = 1, .y = 1, .width = 1, .height = 1};
+    requireStagingRefusal(device, requestBytes(flush), protocol::gpuBytesPerPixel);
+    requireOk(device, requestBytes(flush));
+    requireReadbackReuses(dependencies.lastReadDestination);
+    dependencies.fullCpuFallback = true;
     const auto* staging = requireReadbackAllocates();
     requireReadbackReuses(staging);
     /* A page flip at the same size keeps it. */
@@ -5483,6 +5631,7 @@ int main()
     blobMapRefusesAFileThatCoversOnlyTheRequestedBytes();
     rendererExecutionFailuresPreserveDeviceState();
     aTextureNotYetReadyKeepsThePictureUntilItIs();
+    aDeferredReadbackSurvivesOneMemoryRefusal();
     aPictureHeldForTooLongIsWaitedFor();
     aWaitThatFindsThePictureBusyLeavesItHeld();
     softwareScanoutProgressesWhileRendererFenceIsPending();
@@ -5509,6 +5658,7 @@ int main()
     rendererBackingAttachIsRetryableAfterAllocationFailure();
     backingRangesAndAttachStateAreValidated();
     failedTransferDoesNotPartiallyCommitPixels();
+    softwareTransferStagingLivesOnlyWithSoftwareResources();
     setScanoutReplyFailureDoesNotCommitAllocation();
     theGuestScanoutFlagFollowsTheScanout();
     readbackStagingIsAllocatedByTheFirstReadback();

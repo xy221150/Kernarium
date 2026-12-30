@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "vulkan_draw_test.hpp"
+#include "metal_encoder_calls.hpp"
 #include "require.hpp"
 #include "shaders/restart_unroll_spirv.hpp"
 
@@ -130,9 +131,12 @@ void* counted_render(id receiver, SEL command, void* descriptor) {
 }
 
 void* counted_compute(id receiver, SEL command) {
-    compute_encoders.fetch_add(1, std::memory_order_relaxed);
-    if (refuse_compute.load())
-        return nullptr;
+    if (!uml::gpu::testing::internalMetalCall(
+            __builtin_return_address(0), compute_implementation)) {
+        compute_encoders.fetch_add(1, std::memory_order_relaxed);
+        if (refuse_compute.load())
+            return nullptr;
+    }
     return reinterpret_cast<void* (*)(id, SEL)>(compute_implementation)(receiver, command);
 }
 
@@ -1937,6 +1941,7 @@ int main(int argc, char** argv) {
      * draw, after the compute of that draw; one that clears has it already. */
     if (selected("load-pass")) {
         const auto result = compare(fixture, "load-pass", single_pass(500, false));
+        expect(result.cost.compute_encoders != 0, "load-pass: the unroll's compute went unseen");
         bounded("load-pass", result, 2, 2, 2);
     }
     if (selected("clear-pass")) {

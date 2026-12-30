@@ -267,6 +267,24 @@ void reclaimsBeforeRefusing()
     require(!pool.reserve(20 * page), "no hook, no rescue");
 }
 
+void aReleaseBeforeReclaimKeepsTheDriverCache()
+{
+    // A different allocation returned its pages between the first reading
+    // and our turn to reclaim. No driver work needs to be drained now.
+    unsigned reads = 0;
+    unsigned calls = 0;
+    DeviceMemoryPool pool(10 * page, [&] { return (++reads == 1 ? 10 : 4) * page; }, page);
+    pool.setReclaim([&]() -> std::uint64_t {
+        ++calls;
+        return 1;
+    });
+    require(pool.reserve(6 * page), "the return did not make room");
+    require(calls == 0 && pool.reclaimed() == 0 && pool.refusals() == 0,
+        "a stale reading drained the driver cache");
+    require(!pool.reserve(1) && calls == 1, "two requests used the same returned pages");
+    pool.release(6 * page);
+}
+
 void hookRunsWithoutThePoolsLocks()
 {
     /* The hook frees memory, which returns reservations to the pool and reads
@@ -687,6 +705,7 @@ int main()
     concurrentAllocationsNeverCrossTheLimit();
     manyThreadsNeverCrossTheLimit();
     reclaimsBeforeRefusing();
+    aReleaseBeforeReclaimKeepsTheDriverCache();
     hookRunsWithoutThePoolsLocks();
     setReclaimWaitsForARunningHook();
     waitsForALedgerThatLagsARelease();

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "vulkan_draw_test.hpp"
+#include "metal_encoder_calls.hpp"
 #include "require.hpp"
 #include "shaders/transform_feedback_passes_spirv.hpp"
 
@@ -145,7 +146,8 @@ void *countedRender(id receiver, SEL command, void *descriptor)
 
 void *countedCompute(id receiver, SEL command)
 {
-    counters.computeEncoders.fetch_add(1, std::memory_order_relaxed);
+    if (!uml::gpu::testing::internalMetalCall(__builtin_return_address(0), computeImplementation))
+        counters.computeEncoders.fetch_add(1, std::memory_order_relaxed);
     return reinterpret_cast<void *(*)(id, SEL)>(computeImplementation)(receiver, command);
 }
 
@@ -479,6 +481,7 @@ int main(int argc, char **argv)
             Expect expect;
             expect.defaultChain = true;
             check_results(config, result, expect, "chain");
+            require(spent.computeEncoders != 0, "the capture's compute encoders went unseen");
             check_spent("chain", config, spent, kMaxChainAllocatorBytes);
             std::puts("PASS transform feedback passes: chain");
         }

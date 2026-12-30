@@ -188,6 +188,10 @@ bool DeviceMemoryPool::reserve(std::uint64_t bytes)
     if (charged <= ceiling_) {
         std::lock_guard lock(reclaimMutex_);
         if (reclaim_) {
+            /* Another reservation may have finished or a parallel reclaim
+             * may already have made room while we waited for this lock. */
+            if (tryReserve(charged, used))
+                return true;
             released = reclaimLocked();
             if (tryReserve(charged, used)) {
                 if (released != 0)
