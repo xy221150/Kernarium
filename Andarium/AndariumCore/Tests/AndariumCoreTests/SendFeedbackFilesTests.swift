@@ -134,10 +134,12 @@ struct SendFeedbackFilesTests {
     @Test func aFileIsTypedByItsExtension() {
         #expect(attachment(.file, path: "/Files/log.TXT").mimeType == "text/plain")
         #expect(attachment(.file, path: "/Files/trace.zip").mimeType == "application/zip")
+        #expect(attachment(.file, path: "/Files/game.ApK").mimeType == "application/vnd.android.package-archive")
         #expect(attachment(.file, path: "/Files/blob.unknownext").mimeType == "application/octet-stream")
         #expect(attachment(.file, path: "/Files/noextension").mimeType == "application/octet-stream")
         // The mail's name decides, not the place the file is kept.
         #expect(attachment(.file, path: "/Files/x.bin", mailName: "y.zip").mimeType == "application/zip")
+        #expect(attachment(.file, path: "/Files/game.apk", mailName: "game.zip").mimeType == "application/zip")
     }
 
     // MARK: Android packages
