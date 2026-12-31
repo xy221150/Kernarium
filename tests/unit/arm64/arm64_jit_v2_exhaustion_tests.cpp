@@ -18,6 +18,7 @@
 #include "cpu/arm64/jit/jit_semantic_reservation.hpp"
 #include "cpu/arm64/jit/v2/v2_runtime.hpp"
 #include "cpu/arm64/jit/v2/v2_unit.hpp"
+#include "platform/jit_link_figures.hpp"
 
 #include <vector>
 
@@ -168,6 +169,7 @@ void a_full_table_or_arena_recycles_once_and_the_unit_is_placed()
 		auto cpu = initial_state();
 		cpu.registers[1] = data_base - page;
 		cpu.registers[3] = 0;
+		const auto before = uml::platform::jitLinkFigures().a64CapacityRecycles;
 		const auto result = run(executor, machine, cpu, 4 * units);
 		require(result.event == Event::system_call);
 		require(result.cpu.registers[1] == data_base + (units - 1) * page);
@@ -186,6 +188,7 @@ void a_full_table_or_arena_recycles_once_and_the_unit_is_placed()
 							     : counts.arena_resets;
 		require(recycles >= 1 && counts.placed_after_recycle == recycles,
 			"a unit that recycled the cache was not placed after it");
+		require(uml::platform::jitLinkFigures().a64CapacityRecycles - before == recycles);
 	}
 }
 
@@ -499,6 +502,7 @@ void a_refused_insertion_is_counted_before_retry()
 	Machine machine{next_generation++, words};
 	auto executor = make_executor(0, {.v2_refuse_first_insert = true});
 	auto cpu = initial_state();
+	const auto before = uml::platform::jitLinkFigures().a64CapacityRecycles;
 	const auto result = run(executor, machine, cpu);
 	require(result.event == Event::system_call);
 	require(result.executed == 2 && cpu.registers[0] == initial_state().registers[0] + 1);
@@ -506,6 +510,7 @@ void a_refused_insertion_is_counted_before_retry()
 	require(result.v2_counts.unit_pool_resets == 1);
 	require(result.v2_counts.placed_after_recycle == 1);
 	require(executor.cache_validation_diagnostics().v2_unit_insert_refusals == 1);
+	require(uml::platform::jitLinkFigures().a64CapacityRecycles == before);
 }
 
 /* The compile arena of an executor is the one its backend is charged for: the

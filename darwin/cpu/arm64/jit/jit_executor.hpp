@@ -194,6 +194,8 @@ struct JitCacheValidationDiagnostics final {
 	std::uint64_t v2_units_retired{};
 	std::uint64_t v2_link_wipes{};
 	std::uint64_t v2_retired_lookups{};
+	/* Recompiles that consumed a prefix fetched by this lookup's validation. */
+	std::uint64_t v2_validation_prefix_reuses{};
 	std::uint64_t v2_indirect_clears{};
 	std::uint64_t v2_edge_high_water{};
 	std::uint64_t v2_unit_high_water{};

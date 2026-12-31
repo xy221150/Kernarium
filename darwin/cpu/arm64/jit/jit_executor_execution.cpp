@@ -199,11 +199,28 @@ template <bool Aot>
 }
 #endif
 
+[[nodiscard]] std::span<const std::uint32_t> JitExecutor::Implementation::fetch_v2_window(
+    std::uint64_t pc, StaticGuestMemory& memory, V2FetchWindow& window) {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    cache_validation_diagnostics_.v2_validation_prefix_reuses += window.available != 0;
+#endif
+    /* A speculative fetch after the first word can fail without touching the
+     * valid prefix. v2 units extend past conditional branches. */
+    const auto count = fetch_superblock_window(
+        pc, window.words,
+        [&memory](std::uint64_t address, std::span<std::byte> bytes) {
+            return memory.fetch(address, bytes);
+        },
+        window.available);
+    return std::span{window.words}.first(count);
+}
+
 [[nodiscard]] Event JitExecutor::Implementation::run_v2_translated_block(CpuState& cpu,
     StaticGuestMemory& memory, unsigned long generation, std::uint64_t code_changes,
     std::uint64_t block_key, const ThreadCells& cells, bool one_block, std::size_t& executed) {
     v2_prepare_dispatch(generation, code_changes);
-    if (auto* block = find(generation, code_changes, block_key, memory)) {
+    V2FetchWindow window;
+    if (auto* block = find(generation, code_changes, block_key, memory, &window)) {
         if (!block->v2) [[unlikely]]
             return Event::fatal;
         if (!v2_unit_dead(*block))
@@ -215,18 +232,11 @@ template <bool Aot>
         discard_cached_block(*block);
     }
 
-  /* Speculative fetches after the first word can fail without touching the
-   * valid prefix. v2 units extend past conditional branches. */
-    GuestWordBuffer instructions;
-    const auto count = fetch_superblock_window(
-        cpu.pc, instructions, [&memory](std::uint64_t address, std::span<std::byte> bytes) {
-            return memory.fetch(address, bytes);
-        });
-    if (count == 0) {
+    const auto fetched = fetch_v2_window(cpu.pc, memory, window);
+    if (fetched.empty()) {
         record_fetch_fault(memory);
         return Event::memory_fault;
     }
-    const auto fetched = std::span{instructions}.first(count);
 #if UML_JIT_MEASUREMENT
     V2RequestParts parts{};
     V2RequestWork work{};

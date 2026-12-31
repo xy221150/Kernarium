@@ -96,6 +96,7 @@ void unrelated_page_change_reuses_exact_block() {
     require(diagnostics.validation_hits == 1);
     require(diagnostics.validation_mismatches == 0);
     require(diagnostics.validation_faults == 0);
+    require(diagnostics.v2_validation_prefix_reuses == 0);
 }
 
 void in_block_change_rejects_saved_words() {
@@ -125,6 +126,7 @@ void in_block_change_rejects_saved_words() {
     require(diagnostics.validation_attempts == 1);
     require(diagnostics.validation_hits == 0);
     require(diagnostics.validation_mismatches == 1);
+    require(diagnostics.v2_validation_prefix_reuses == 1);
 }
 
 void executable_permission_change_rejects_saved_block() {
@@ -153,6 +155,7 @@ void executable_permission_change_rejects_saved_block() {
     require(diagnostics.translations == 1);
     require(diagnostics.validation_attempts == 1);
     require(diagnostics.validation_faults == 1);
+    require(diagnostics.v2_validation_prefix_reuses == 0);
     require(diagnostics.validation_hits == 0);
 
     require(darwin_uml_static_vm_protect(
@@ -244,6 +247,7 @@ void cross_page_block_is_validated_completely() {
     require(changed.validation_attempts == 2);
     require(changed.validation_hits == 1);
     require(changed.validation_mismatches == 1);
+    require(changed.v2_validation_prefix_reuses == 1);
 }
 
 /* The same three blocks in A32 or T32, which a record's extent and key address
@@ -401,27 +405,30 @@ void colliding_modes_keep_independent_validation_sequences() {
     const auto retired = executor.cache_validation_diagnostics();
     require(retired.v2_retired_lookups == result.v2_retired_lookups + 2);
     require(retired.translations == result.translations + 2);
+    require(retired.v2_validation_prefix_reuses == result.v2_validation_prefix_reuses + 2);
+}
+
+[[nodiscard]] auto colliding_offsets(unsigned long generation, std::uint64_t base) {
+    constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
+    /* One code page per contender, all in one budget-dependent set. */
+    const auto sets = arm64::jit_cache_geometry().cache_sets;
+    std::array<std::size_t, arm64::cache_ways + 1> offsets{};
+    const auto target = arm64::cache_index(generation, base, sets);
+    std::size_t found = 1;
+    for (std::size_t offset = page; found < offsets.size(); offset += 4) {
+        require(offset < (std::size_t{1} << 30U));
+        if (offset / page != offsets[found - 1] / page &&
+            arm64::cache_index(generation, base + offset, sets) == target)
+            offsets[found++] = offset;
+    }
+    return offsets;
 }
 
 void cache_replacement_keeps_validation_metadata_bounded() {
     constexpr unsigned long generation = 8106;
     constexpr std::uint64_t base = 0xa0'0000;
     constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
-    /* Five offsets that land in one cache set, so they contend for four
-	 * ways. The set count is chosen at runtime from the cache budget, so
-	 * these are searched for rather than written down.
-	 */
-    const auto sets = arm64::jit_cache_geometry().cache_sets;
-    std::array<std::size_t, 5> offsets{};
-    {
-        const auto target = arm64::cache_index(generation, base, sets);
-        std::size_t found = 1;
-        for (std::size_t offset = 4; found < offsets.size(); offset += 4) {
-            require(offset < (std::size_t{1} << 30U));
-            if (arm64::cache_index(generation, base + offset, sets) == target)
-                offsets[found++] = offset;
-        }
-    }
+    const auto offsets = colliding_offsets(generation, base);
     const std::size_t pages = offsets.back() / page + 1U;
 
     JitBacking backing{pages};
@@ -461,6 +468,39 @@ void cache_replacement_keeps_validation_metadata_bounded() {
     require(diagnostics.validation_attempts == 1);
     require(diagnostics.translations == translations + 1U);
     require(diagnostics.saved_word_shortfalls == 0);
+}
+
+void a_retired_way_spares_a_live_block_and_a_pool_reset() {
+    constexpr unsigned long generation = 8142;
+    constexpr std::uint64_t base = 0xa0'0000;
+    const auto offsets = colliding_offsets(generation, base);
+    const auto pages = offsets.back() / DARWIN_UML_GUEST_PAGE_SIZE + 1U;
+    JitBacking backing{pages};
+    for (const auto offset : offsets)
+        backing.put32(offset, system_call);
+    JitMapping mapping{generation, base, backing, pages};
+    JitExecutor executor{::uml::cpu::EngineConfiguration{},
+        JitExecutorDiagnosticsOptions{.v2_unit_capacity = offsets.size()}};
+    StaticGuestMemory memory;
+    const auto visit = [&](std::size_t index) {
+        arm64::CpuState cpu{};
+        cpu.pc = base + offsets[index];
+        const auto run = run_once(executor, memory, generation, cpu);
+        require(run.event == ::uml::cpu::EngineEvent::system_call && run.executed == 1);
+    };
+    for (std::size_t way = 0; way < arm64::cache_ways; ++way)
+        visit(way);
+    /* Only the newest unit is retired. The next insertion fills the pool;
+     * evicting a live unit would force a complete recycle on its next visit. */
+    darwin_uml_static_vm_invalidate_code(base + offsets[arm64::cache_ways - 1]);
+    visit(arm64::cache_ways);
+    for (std::size_t way = 0; way < arm64::cache_ways - 1; ++way)
+        visit(way);
+    const auto counts = executor.cache_validation_diagnostics();
+    require(counts.v2_units_retired == 1);
+    require(counts.cache_replacements == 1);
+    require(counts.translations == offsets.size());
+    require(counts.v2_unit_pool_resets == 0);
 }
 
 void arena_reset_discards_saved_validation_words() {
@@ -600,6 +640,7 @@ void validation_copies_are_reused_only_after_discard() {
     auto counts = executor.cache_validation_diagnostics();
     require(counts.translations == 2 + rounds && counts.saved_word_shortfalls == 0);
     require(counts.validation_hits == 2 * rounds && counts.validation_mismatches == rounds);
+    require(counts.v2_validation_prefix_reuses == rounds);
 
     /* A one-word replacement and a three-word newcomer cannot take
 	 * the two-word span. The next two-word block can. */
@@ -1351,6 +1392,7 @@ int main() {
     aarch32_change_retires_only_the_blocks_it_touches(true);
     colliding_modes_keep_independent_validation_sequences();
     cache_replacement_keeps_validation_metadata_bounded();
+    a_retired_way_spares_a_live_block_and_a_pool_reset();
     arena_reset_discards_saved_validation_words();
     full_saved_word_arena_runs_blocks_unvalidated();
     validation_copies_are_reused_only_after_discard();

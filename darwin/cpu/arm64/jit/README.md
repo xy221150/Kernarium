@@ -56,7 +56,10 @@ length before the executor touches more of the saved-word pool. A32 and T32
 use saved guest words to revalidate a stale block exactly. When these words
 are unavailable, a stale block is retranslated and tracked stores execute
 one instruction at a time.
-A64 refetches the superblock when it needs to compile a tracked unit. Device
+A64 scans a fresh superblock for both ordinary and tracked compiles. It can
+start with the contiguous executable bytes fetched by the same lookup's
+validation while the mapping and code sequences remain current. A full set
+prefers a retired unit of the current generation over a live eviction. Device
 preparation wires each executor's executable region (the code arena and its two
 companions) for the process's lifetime, so a larger arena is wired memory; link
 records and the other tables are resident only as used

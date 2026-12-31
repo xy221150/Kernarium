@@ -6,7 +6,6 @@
 // saved words, replaced and cleared with the cache) but has no link record:
 // the units are linked to each other by v2's own table (v2/v2_links.hpp).
 
-#include "jit_exclusive_run.hpp"
 #include "jit_executor_internal.hpp"
 #include "jit_semantic_memory.hpp"
 #include "jit_semantic_reservation.hpp"
@@ -326,6 +325,8 @@ JitExecutor::Implementation::compile_v2_block(unsigned long generation, std::uin
         else
             ++work->arena_resets;
 #endif
+        if (full != Full::units || !links.patches.has_room())
+            ::uml::platform::noteJitA64CapacityRecycle();
         recycle();
         recycled = true;
     }
@@ -382,6 +383,7 @@ void JitExecutor::Implementation::v2_prepare_dispatch(
     if (links.reset_pending) {
     /* A table of links was full: nothing has been entered since, and the
      * dispatcher is where the cache and the arena are recycled. */
+        ::uml::platform::noteJitA64CapacityRecycle();
 #if UML_JIT_RUNTIME_DIAGNOSTICS
         ++cache_validation_diagnostics_.v2_edge_pool_resets;
 #endif
@@ -867,7 +869,8 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState& cpu, const Compi
     std::uint64_t block_key) {
     const auto key = translation_key(
         translation_key_pc(block_key), translation_key_mode(block_key) | translation_mode_tracked);
-    auto* unit = find(generation, code_changes, key, memory);
+    V2FetchWindow window;
+    auto* unit = find(generation, code_changes, key, memory, &window);
     if (unit != nullptr && v2_unit_dead(*unit)) {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
         ++cache_validation_diagnostics_.v2_retired_lookups;
@@ -876,24 +879,17 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState& cpu, const Compi
         unit = nullptr;
     }
     if (unit == nullptr) {
-    /* The words the plain unit was compiled from, read again: the unit is
-     * the tracked lowering of the superblock at this PC. */
-        GuestWordBuffer instructions;
-        const auto count = fetch_superblock_window(
-            cpu.pc, instructions, [&memory](std::uint64_t address, std::span<std::byte> bytes) {
-                return memory.fetch(address, bytes);
-            });
-        if (count == 0)
+        const auto fetched = fetch_v2_window(cpu.pc, memory, window);
+        if (fetched.empty())
             return {.status = V2Status::fetch_fault};
 #if UML_JIT_MEASUREMENT
     // No outer timer covers a tracked unit's compile; its work reaches the
     // reporter on its own, with no timed instruction.
         V2RequestWork work{};
 #endif
-        const auto placement = compile_v2_block(
-            generation, code_changes, key, cpu.pc, std::span{instructions}.first(count)
+        const auto placement = compile_v2_block(generation, code_changes, key, cpu.pc, fetched
 #if UML_JIT_MEASUREMENT
-                                                       ,
+            ,
             nullptr, &work
 #endif
         );

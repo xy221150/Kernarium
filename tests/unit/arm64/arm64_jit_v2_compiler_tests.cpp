@@ -403,11 +403,13 @@ void superblock_fetches_stop_at_the_last_page_needed() {
     constexpr auto edge = unit_pc + arm64::page_size;
     std::array<std::uint32_t, arm64::maximum_block_instructions> source{};
     const auto check = [&](std::size_t before_edge, unsigned executable_pages, std::size_t expected,
-                           std::size_t capacity = 16) {
+                           std::size_t capacity = 16, std::size_t prefix = 0) {
         const auto pc = edge - before_edge * sizeof(std::uint32_t);
         decltype(source) result{};
         auto remaining = std::as_bytes(std::span{source}.first(capacity));
-        auto next = pc;
+        std::copy_n(source.begin(), prefix, result.begin());
+        remaining = remaining.subspan(prefix * sizeof(std::uint32_t));
+        auto next = pc + prefix * sizeof(std::uint32_t);
         unsigned calls = 0;
         const auto fetch = [&](std::uint64_t address, std::span<std::byte> bytes) {
             ++calls;
@@ -422,7 +424,7 @@ void superblock_fetches_stop_at_the_last_page_needed() {
             return true;
         };
         const auto count =
-            arm64::fetch_superblock_window(pc, std::span{result}.first(capacity), fetch);
+            arm64::fetch_superblock_window(pc, std::span{result}.first(capacity), fetch, prefix);
         require(count == expected);
         require(std::equal(result.begin(), result.begin() + count, source.begin()));
         return calls;
@@ -448,6 +450,12 @@ void superblock_fetches_stop_at_the_last_page_needed() {
     source[5] = system_call;
     require(check(3, 2, 6) == 2);
     require(check(3, 1, 3) == 2);
+    /* A fresh prefix from validation can end at the page edge, cover the
+     * entire unit, or outlive an earlier-than-expected terminator. */
+    require(check(3, 2, 6, 16, 3) == 1);
+    require(check(3, 1, 3, 16, 3) == 1);
+    require(check(3, 2, 6, 16, 6) == 0);
+    require(check(3, 2, 6, 16, 9) == 0);
 
     /* A side exit ends the ordinary span. A store without a readable
      * retry must leave that span intact even when the store was fetched. */
@@ -457,6 +465,7 @@ void superblock_fetches_stop_at_the_last_page_needed() {
         require(check(shape->store_index, 1, shape->store_index) == 2);
         require(check(shape->length - 1, 1, shape->store_index) == 2);
         require(check(shape->length, 1, shape->length) == 1);
+        require(check(shape->length, 1, shape->length, 16, shape->length) == 0);
     }
     source[0] = load_pair_exclusive(true, false, 2, 3, 1);
     source[1] = compare_branch(true, true, 2, 4);

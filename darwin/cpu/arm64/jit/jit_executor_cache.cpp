@@ -18,7 +18,8 @@
 namespace uml::cpu::arm64 {
 
 [[nodiscard]] JitCacheValidationResult JitExecutor::Implementation::validate_stale_block(
-    const CompiledBlock& block, std::uint64_t changes, StaticGuestMemory& memory) {
+    const CompiledBlock& block, std::uint64_t changes, StaticGuestMemory& memory,
+    V2FetchWindow* window) {
   /* The saved units are the block's guest words, or for T32 its halfwords,
    * read where the key says they lie (aarch32/guest_key.hpp). */
     const auto isa = aarch32::key_isa(block.key);
@@ -41,21 +42,27 @@ namespace uml::cpu::arm64 {
    * for the whole span.
    */
     constexpr std::uint64_t guest_page_size = DARWIN_UML_GUEST_PAGE_SIZE;
-    GuestWordBuffer fetched{};
-    switch (aarch32::validate_guest_units(
+    GuestWordBuffer local;
+    const auto scratch = std::as_writable_bytes(std::span{window ? window->words : local});
+    std::size_t prefix_bytes = 0;
+    const auto result = aarch32::validate_guest_units(
         block.key, block.saved_units, reinterpret_cast<const std::byte*>(block.saved_guest_words),
-        std::as_writable_bytes(std::span{fetched}), guest_page_size,
-        [&memory](std::uint64_t address, std::span<std::byte> bytes) {
-            return memory.fetch(address, bytes);
+        scratch, guest_page_size,
+        [&](std::uint64_t address, std::span<std::byte> bytes) {
+            if (!memory.fetch(address, bytes))
+                return false;
+            /* Per-word fallback reads into its own temporary. Only contiguous
+             * successful runs in the caller's buffer can seed a new scan. */
+            if (bytes.data() == scratch.data() + prefix_bytes)
+                prefix_bytes += bytes.size();
+            return true;
         },
-        true)) {
-    case aarch32::GuestValidation::match:
-        break;
-    case aarch32::GuestValidation::mismatch:
-        return JitCacheValidationResult::mismatch;
-    case aarch32::GuestValidation::fault:
+        true);
+    if (result == aarch32::GuestValidation::fault)
         return JitCacheValidationResult::fault;
-    }
+    const bool mismatch = result == aarch32::GuestValidation::mismatch;
+    if (mismatch && window == nullptr)
+        return JitCacheValidationResult::mismatch;
 
   /*
    * The exact-byte proof is useful only for the sequence whose transition
@@ -66,8 +73,11 @@ namespace uml::cpu::arm64 {
     const auto current = darwin_uml_static_vm_execution_context_sequences(execution_context_);
     if (current.execution_interrupt != 0 || current.mapping_changes != mapping_changes_ ||
         current.code_changes != changes)
-        return JitCacheValidationResult::sequence_race;
-    return JitCacheValidationResult::hit;
+        return mismatch ? JitCacheValidationResult::mismatch
+                        : JitCacheValidationResult::sequence_race;
+    if (window != nullptr)
+        window->available = prefix_bytes / sizeof(std::uint32_t);
+    return mismatch ? JitCacheValidationResult::mismatch : JitCacheValidationResult::hit;
 }
 
 [[nodiscard]] bool JitExecutor::Implementation::holds_saved_words(
@@ -76,8 +86,8 @@ namespace uml::cpu::arm64 {
         std::memcmp(block.saved_guest_words, fetched.data(), fetched.size()) == 0;
 }
 
-[[nodiscard]] CompiledBlock* JitExecutor::Implementation::find(
-    unsigned long generation, std::uint64_t changes, std::uint64_t key, StaticGuestMemory& memory) {
+[[nodiscard]] CompiledBlock* JitExecutor::Implementation::find(unsigned long generation,
+    std::uint64_t changes, std::uint64_t key, StaticGuestMemory& memory, V2FetchWindow* window) {
     const auto set_index = cache_index(generation, key, geometry_.cache_sets);
     auto& set = (*block_cache_)[set_index];
     CompiledBlock* stale{};
@@ -104,7 +114,7 @@ namespace uml::cpu::arm64 {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     ++cache_validation_diagnostics_.validation_attempts;
 #endif
-    switch (validate_stale_block(*stale, changes, memory)) {
+    switch (validate_stale_block(*stale, changes, memory, window)) {
     case JitCacheValidationResult::hit:
 #if UML_JIT_RUNTIME_DIAGNOSTICS
         ++cache_validation_diagnostics_.validation_hits;
@@ -172,6 +182,18 @@ void JitExecutor::Implementation::discard_cached_block(CompiledBlock& block) noe
             selected_way = way;
     }
     auto* selected = &set.ways[selected_way];
+    /* A retired unit can never be entered again. On a full set, keep
+     * the live LRU if a newer unit was retired by a code publication.
+     * Staleness alone does not imply retirement. */
+    if (selected->function != nullptr) {
+        for (auto& block : set.ways) {
+            if (block.v2 && block.generation == generation && block.code_changes != changes &&
+                v2_unit_dead(block)) {
+                selected = &block;
+                break;
+            }
+        }
+    }
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     cache_validation_diagnostics_.cache_replacements += selected->function != nullptr;
 #endif

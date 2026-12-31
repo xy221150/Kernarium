@@ -257,12 +257,18 @@ private:
             refresh_link(block);
     }
 
-    [[nodiscard]] JitCacheValidationResult validate_stale_block(
-        const CompiledBlock& block, std::uint64_t changes, StaticGuestMemory& memory);
+    struct V2FetchWindow {
+        GuestWordBuffer words;
+        std::size_t available{};
+    };
+    [[nodiscard]] std::span<const std::uint32_t> fetch_v2_window(
+        std::uint64_t pc, StaticGuestMemory& memory, V2FetchWindow& window);
+    [[nodiscard]] JitCacheValidationResult validate_stale_block(const CompiledBlock& block,
+        std::uint64_t changes, StaticGuestMemory& memory, V2FetchWindow* window);
   /* The block cache keys a block by generation, code changes and its
    * translation_key(pc, mode). */
     [[nodiscard]] CompiledBlock* find(unsigned long generation, std::uint64_t changes,
-        std::uint64_t key, StaticGuestMemory& memory);
+        std::uint64_t key, StaticGuestMemory& memory, V2FetchWindow* window = nullptr);
     [[nodiscard]] CompiledBlock* replacement(
         unsigned long generation, std::uint64_t changes, std::uint64_t key);
     void discard_cached_block(CompiledBlock& block) noexcept;

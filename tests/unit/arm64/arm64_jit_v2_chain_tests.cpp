@@ -8,6 +8,7 @@
  * counters say about the run.
  */
 #include "arm64_jit_gadget_reference.hpp"
+#include "platform/jit_link_figures.hpp"
 
 #include <algorithm>
 #include <csignal>
@@ -337,7 +338,10 @@ void a_pool_of_one_edge_refuses_the_second_link_and_the_dispatcher_resets() {
     auto executor = make_with({.v2_unit_capacity = 64, .v2_edge_capacity = 1});
     for (auto& entry : script) {
         auto cpu = from_start();
+        const auto before = uml::platform::jitLinkFigures().a64CapacityRecycles;
         entry = checked_step(executor, machine, cpu);
+        require(uml::platform::jitLinkFigures().a64CapacityRecycles - before ==
+            entry.counts.edge_pool_resets);
     }
 
     /* Each run linked the first site and was refused at the second, which
@@ -978,6 +982,32 @@ void a_whole_space_publication_between_the_two_history_reads_wipes_the_links() {
     require(final_x0 == 9);
 }
 
+/* A second publication between the two sequence reads makes this lookup's
+ * fresh bytes ineligible even if the first difference was already found. */
+void a_racing_publication_discards_the_validation_prefix() {
+    for (const bool changed : {false, true}) {
+        Image image;
+        image.put(0, {add_x0(1), svc});
+        image.put(2 * page, {add_x0(16), svc});
+        Machine machine{next_generation++, image.words, data_pages, true, 3};
+        PublishBetweenReads between{machine.generation(), false};
+        auto executor = make_with({.before_v2_history_read = &PublishBetweenReads::fire,
+            .before_v2_history_read_context = &between});
+        auto cold = from_start();
+        require(step(executor, machine, cold).x0 == 1);
+        const auto before = executor.cache_validation_diagnostics();
+        change_code(machine.generation(), at(0), add_x0(changed ? 2 : 1));
+        between.armed = true;
+        auto cpu = from_start();
+        require(step(executor, machine, cpu).x0 == (changed ? 2U : 1U));
+        require(!between.armed);
+        const auto after = executor.cache_validation_diagnostics();
+        require(after.validation_sequence_races == before.validation_sequence_races + !changed);
+        require(after.validation_mismatches == before.validation_mismatches + changed);
+        require(after.v2_validation_prefix_reuses == before.v2_validation_prefix_reuses);
+    }
+}
+
 /* An indirect entry is trained for any target but one only a dispatch may
  * enter: a unit of vector words reached by a register branch from a unit that
  * loads no vectors misses the first time and is a hit after it, and the hit
@@ -1291,6 +1321,7 @@ int main(int argc, char** argv) {
     ROW(a_run_with_a_side_exit_is_not_entered_with_the_flags_the_caller_set);
     ROW(a_flush_of_the_whole_space_wipes_the_links_of_its_context);
     ROW(a_whole_space_publication_between_the_two_history_reads_wipes_the_links);
+    ROW(a_racing_publication_discards_the_validation_prefix);
     ROW(an_indirect_target_that_needs_the_vectors_is_trained_and_leaves_at_its_entry_without_them);
     ROW(an_indirect_entry_trained_by_one_dispatch_is_a_hit_for_another_that_set_up_more);
     ROW(a_displaced_owners_patches_are_gone_before_it_runs_again);

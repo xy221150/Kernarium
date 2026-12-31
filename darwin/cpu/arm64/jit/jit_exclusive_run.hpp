@@ -272,13 +272,14 @@ template <typename Fetch>
 
 /* Fetch only from the page the scan has reached. Every word in the
  * window passed the same execute check. A short unit that ends at the
- * page edge never registers the following page as a code holder. */
+ * page edge never registers the following page as a code holder. The
+ * first `available` words, if any, were fetched by this lookup's exact
+ * validation. Scan them normally: the new unit may end sooner or later. */
 template <typename Fetch>
 [[nodiscard]] std::size_t fetch_superblock_window(
-    std::uint64_t pc, std::span<std::uint32_t> words, Fetch&& fetch) {
+    std::uint64_t pc, std::span<std::uint32_t> words, Fetch&& fetch, std::size_t available = 0) {
     constexpr std::size_t page = DARWIN_UML_GUEST_PAGE_SIZE;
     constexpr std::size_t chunk = 16;
-    std::size_t available = 0;
     return fetch_superblock_words(pc, words, [&](std::uint64_t address, std::uint32_t& word) {
         const auto index = static_cast<std::size_t>((address - pc) / sizeof(word));
         if (index >= available) {
