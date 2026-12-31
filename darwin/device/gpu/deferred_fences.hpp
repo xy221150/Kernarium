@@ -10,6 +10,8 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <span>
+#include <utility>
 #include <vector>
 
 namespace uml::platform {
@@ -243,7 +245,7 @@ public:
     /* A completion is waiting for the transport to take it. */
     [[nodiscard]] bool hasCompletion() const noexcept
     {
-        return !completions_.empty();
+        return completionCount_ != 0;
     }
 
     /* Completes each held command whose fence the renderer has retired, or
@@ -263,47 +265,35 @@ public:
     bool retire(Clock::time_point now, Status&& status, bool backOff = true)
     {
         lastLook_ = now;
-        bool retiredAny = false;
         bool deviceTimelineBusy = false;
         bool relaxed = false;
-        for (std::size_t index = 0; index < pending_.size();) {
-            auto& entry = pending_[index];
+        const auto retired = completeIf([&](Pending& entry, std::span<const Pending> older) {
             ++entry.polls;
             const bool onDeviceTimeline = !entry.fence.ownTimeline;
             if (entry.answered) {
                 /* Nothing is left for the renderer to say: the answer goes
                  * once no older fence on its timeline remains. */
-                if (onDeviceTimeline ? deviceTimelineBusy
-                                     : heldBeforeOnRing(index)) {
-                    ++index;
-                    continue;
-                }
-                complete(index);
-                retiredAny = true;
-                continue;
+                return onDeviceTimeline ? !deviceTimelineBusy : !holdsRing(older, entry.fence);
             }
             if (onDeviceTimeline && deviceTimelineBusy) {
                 if (!entry.orderingReleased)
                     entry.deadline = std::max(entry.deadline, now + window_);
                 relaxed = relaxed || entry.relaxing;
-                ++index;
-                continue;
+                return false;
             }
-            if (settle(index, status(entry.fence), now))
-                retiredAny = true;
-            else {
-                deviceTimelineBusy = deviceTimelineBusy || onDeviceTimeline;
-                relaxed = relaxed || entry.relaxing;
-                ++index;
-            }
-        }
+            if (settle(entry, status(entry.fence), now))
+                return true;
+            deviceTimelineBusy = deviceTimelineBusy || onDeviceTimeline;
+            relaxed = relaxed || entry.relaxing;
+            return false;
+        });
         orderingRelaxed_ = relaxed;
         publish();
-        if (pending_.empty() || retiredAny)
+        if (pending_.empty() || retired != 0)
             busyPolls_ = 0;
         else if (backOff && busyPolls_ + 1U < fencePollSchedule.size())
             ++busyPolls_;
-        return retiredAny;
+        return retired != 0;
     }
 
     /* Starts the poll's intervals over from the first: the guest handed the
@@ -358,14 +348,40 @@ private:
         unsigned consecutive {};
     };
 
-    /* Whether the held command at index left the queue. */
+    /* Keep the older fences still held in a contiguous prefix. A batch of
+     * retirements then moves each survivor at most once. */
+    template <typename Ready> std::size_t completeIf(Ready&& ready) {
+        auto keep = pending_.begin();
+        auto current = keep;
+        try {
+            for (; current != pending_.end(); ++current) {
+                if (ready(*current, std::span{pending_.begin(), keep})) {
+                    complete(*current);
+                } else {
+                    if (keep != current)
+                        *keep = std::move(*current);
+                    ++keep;
+                }
+            }
+        } catch (...) {
+            /* The renderer failed. Keep its fence and the unvisited suffix
+             * behind the survivors, without replaying completed answers. */
+            pending_.erase(keep, current);
+            throw;
+        }
+        const auto completed = static_cast<std::size_t>(current - keep);
+        pending_.erase(keep, current);
+        return completed;
+    }
+
     [[nodiscard]] bool settle(
-        std::size_t index,
+        Pending& pending,
         int status,
         Clock::time_point now);
-    void complete(std::size_t index);
-    /* An older entry than `index` is held on the same ring. */
-    [[nodiscard]] bool heldBeforeOnRing(std::size_t index) const noexcept;
+    void complete(Pending& pending);
+    [[nodiscard]] static bool holdsRing(
+        std::span<const Pending> pending,
+        const DeferredFence& fence) noexcept;
     /* The figures' oldest held fence, after the queue changed or was looked
      * at. */
     void publish() const noexcept;
@@ -377,7 +393,10 @@ private:
 
     uml::platform::GraphicsWaitFigures* figures_ {};
     std::vector<Pending> pending_;
+    /* Fixed slots so taking a reply never shifts the rest of a batch. */
     std::vector<Completion> completions_;
+    std::size_t completionHead_ {};
+    std::size_t completionCount_ {};
     std::vector<RingEscapes> ringEscapes_;
     Clock::duration window_ {maximumFenceWait};
     /* Some held fence has released queue ordering (Pending::relaxing). */

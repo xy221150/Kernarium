@@ -21,6 +21,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -578,6 +579,87 @@ void thePollVisitsOnlyTheContextsThatWaitForTheRenderer()
             "the contexts that wait for the renderer were not each visited once, alone");
 }
 
+/* The transport can take part of a batch and then issue more commands.
+ * Neither a wrap nor a reset may alias a reply it has yet to take. */
+void completionsSurviveAPartialDrain() {
+    DeferredFences fences;
+    const auto now = DeferredFences::Clock::now();
+    constexpr auto capacity = protocol::maximumVirtqueueSize;
+    std::uint64_t next = 0;
+    std::uint64_t expected = 0;
+    const auto fill = [&](unsigned count) {
+        for (unsigned i = 0; i < count; ++i) {
+            ++next;
+            fences.defer(
+                next, {}, {static_cast<std::uint8_t>(next)}, {.contextId = 1, .cookie = next}, now);
+        }
+        require(fences.full(), "pending and completed commands did not share the queue bound");
+        require(fences.retire(now, [](const DeferredFence&) { return 0; }));
+        require(fences.full() && fences.empty() && fences.hasCompletion());
+    };
+    const auto drain = [&](unsigned count) {
+        DeferredFences::Completion reply;
+        for (unsigned i = 0; i < count; ++i) {
+            ++expected;
+            require(fences.takeCompletion(reply) && reply.requestId == expected &&
+                    reply.response.size() == 1 &&
+                    reply.response.front() == static_cast<std::uint8_t>(expected),
+                "a completion was lost, reordered or overwritten");
+        }
+        require(!fences.full());
+    };
+    fill(capacity);
+    drain(capacity / 2);
+    fill(capacity / 2);
+    drain(capacity);
+    require(!fences.hasCompletion());
+    fill(capacity);
+    drain(1);
+    fences.clear();
+    require(!fences.hasCompletion() && !fences.full());
+    expected = next;
+    fill(capacity);
+    drain(capacity);
+    require(!fences.hasCompletion());
+}
+
+/* A renderer error interrupts retirement between the fences of other
+ * contexts. The ready answers have already left the pending queue. */
+void aFailedPollKeepsTheRemainingFencesInOrder() {
+    DeferredFences fences;
+    const auto now = DeferredFences::Clock::now();
+    const DeferredFence busy{.contextId = 2, .cookie = 2, .ownTimeline = true};
+    fences.defer(1, {}, {1}, {.contextId = 1, .cookie = 1, .ownTimeline = true}, now);
+    fences.defer(2, {}, {2}, busy, now);
+    fences.defer(3, {}, {3}, {.contextId = 3, .cookie = 3, .ownTimeline = true}, now);
+    fences.defer(4, {}, {4}, {.contextId = 4, .cookie = 4}, now);
+    fences.deferAnswered(5, {}, {5}, busy, now);
+    fences.defer(6, {}, {6}, {.contextId = 6, .cookie = 6}, now);
+    requireThrows<std::runtime_error>([&] {
+        fences.retire(now, [](const DeferredFence& fence) {
+            if (fence.cookie == 4)
+                return EIO;
+            return fence.cookie == 2 ? EBUSY : 0;
+        });
+    });
+    require(fences.busyCount(2) == 1 && fences.holdsDeviceTimeline() && fences.gatesQueue());
+    require(fences.retire(
+        now, [](const DeferredFence& fence) { return fence.cookie == 2 ? EBUSY : 0; }));
+    require(!fences.holdsDeviceTimeline() && !fences.gatesQueue());
+    DeferredFences::Completion reply;
+    const auto take = [&](std::uint8_t id) {
+        require(fences.takeCompletion(reply) && reply.requestId == id &&
+            reply.response == std::vector<std::uint8_t>{id});
+    };
+    for (auto id : {1, 3, 4, 6})
+        take(id);
+    require(!fences.hasCompletion(), "the answered command passed its older busy fence");
+    require(fences.retire(now, [](const DeferredFence&) { return 0; }));
+    take(2);
+    take(5);
+    require(!fences.hasCompletion() && fences.empty());
+}
+
 /* A context that is destroyed while a fence of another context is held ahead
  * of its fences on the device's timeline: the wire answers that timeline in
  * order, so the answers of the destroyed context's fences leave after the
@@ -649,6 +731,8 @@ int main(int argc, char** argv)
         {"answered-leaves-with-fences-before", anAnsweredCommandLeavesWithTheFencesBeforeIt},
         {"queue-ordered-again", theQueueIsOrderedAgainOnceTheOverdueFenceHasLeft},
         {"poll-visits-waiting-contexts", thePollVisitsOnlyTheContextsThatWaitForTheRenderer},
+        {"completions-after-partial-drain", completionsSurviveAPartialDrain},
+        {"interrupted-poll-keeps-order", aFailedPollKeepsTheRemainingFencesInOrder},
         {"destroyed-context-answers-stay-behind", aDestroyedContextsAnswersStayBehindTheOlderFences},
     };
     try {

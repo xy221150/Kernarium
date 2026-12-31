@@ -43,16 +43,14 @@ namespace {
 } // namespace
 
 DeferredFences::DeferredFences(Clock::duration window)
-    : window_(window)
+    : completions_(protocol::maximumVirtqueueSize), window_(window)
 {
     pending_.reserve(protocol::maximumVirtqueueSize);
-    completions_.reserve(protocol::maximumVirtqueueSize);
 }
 
 bool DeferredFences::full() const noexcept
 {
-    return pending_.size() + completions_.size() >=
-        protocol::maximumVirtqueueSize;
+    return pending_.size() + completionCount_ >= protocol::maximumVirtqueueSize;
 }
 
 std::size_t DeferredFences::busyCount(std::uint32_t contextId) const noexcept
@@ -70,19 +68,15 @@ bool DeferredFences::holdsFenceOn(const DeferredFence& timeline) const noexcept
 {
     if (!timeline.ownTimeline)
         return deviceTimeline_ != 0;
-    return std::any_of(
-        pending_.begin(), pending_.end(), [&timeline](const Pending& pending) {
-            return pending.fence.ownTimeline &&
-                pending.fence.contextId == timeline.contextId &&
-                pending.fence.ringIndex == timeline.ringIndex;
-        });
+    return holdsRing(pending_, timeline);
 }
 
-bool DeferredFences::heldBeforeOnRing(std::size_t index) const noexcept
+bool DeferredFences::holdsRing(
+    std::span<const Pending> pending,
+    const DeferredFence& fence) noexcept
 {
-    const auto& fence = pending_[index].fence;
-    for (std::size_t earlier = 0; earlier < index; ++earlier) {
-        const auto& other = pending_[earlier].fence;
+    for (const auto& entry : pending) {
+        const auto& other = entry.fence;
         if (other.ownTimeline && other.contextId == fence.contextId &&
             other.ringIndex == fence.ringIndex) {
             return true;
@@ -161,16 +155,13 @@ void DeferredFences::deferAnswered(
 
 void DeferredFences::forgetContext(std::uint32_t contextId)
 {
-    std::size_t completed = 0;
     /* A fence on the device's timeline that stays held ahead of the next one
      * of this context's. */
     bool deviceTimelineAhead = false;
-    for (std::size_t index = 0; index < pending_.size();) {
-        auto& entry = pending_[index];
+    const auto completed = completeIf([&](Pending& entry, std::span<const Pending>) {
         if (entry.fence.contextId != contextId) {
             deviceTimelineAhead = deviceTimelineAhead || !entry.fence.ownTimeline;
-            ++index;
-            continue;
+            return false;
         }
         if (!entry.fence.ownTimeline && deviceTimelineAhead) {
             /* The wire answers the device's timeline in order: the context
@@ -180,12 +171,10 @@ void DeferredFences::forgetContext(std::uint32_t contextId)
             entry.relaxing = false;
             entry.fence.cookie = 0;
             entry.fence.venus = false;
-            ++index;
-            continue;
+            return false;
         }
-        complete(index);
-        ++completed;
-    }
+        return true;
+    });
     std::erase_if(ringEscapes_, [contextId](const RingEscapes& escapes) {
         return escapes.contextId == contextId;
     });
@@ -211,11 +200,7 @@ void DeferredFences::forgetContext(std::uint32_t contextId)
 
 std::size_t DeferredFences::completeAll()
 {
-    std::size_t completed = 0;
-    while (!pending_.empty()) {
-        complete(0);
-        ++completed;
-    }
+    const auto completed = completeIf([](Pending&, std::span<const Pending>) { return true; });
     ringEscapes_.clear();
     orderingRelaxed_ = false;
     busyPolls_ = 0;
@@ -236,14 +221,11 @@ std::size_t DeferredFences::completeAll()
 }
 
 bool DeferredFences::settle(
-    std::size_t index,
+    Pending& pending,
     int status,
     Clock::time_point now)
 {
-    auto& pending = pending_[index];
     if (status == EBUSY) {
-        auto& escapes = escapesForRing(pending.fence);
-        const bool stopped = ringHasStoppedRetiring(escapes.consecutive);
         const auto action = classifyOverdueFence(
             now, pending.deadline, pending.orderingReleased);
         if (action == OverdueFenceAction::wait)
@@ -262,7 +244,8 @@ bool DeferredFences::settle(
         }
         if (figures_ != nullptr)
             figures_->noteRetirement(uml::platform::GraphicsRetirement::forced);
-        if (!stopped) {
+        auto& escapes = escapesForRing(pending.fence);
+        if (!ringHasStoppedRetiring(escapes.consecutive)) {
             reportOverdueFence(pending, "retiring without the renderer");
             ++escapes.consecutive;
             if (ringHasStoppedRetiring(escapes.consecutive))
@@ -286,37 +269,39 @@ bool DeferredFences::settle(
                 uml::platform::GraphicsRetirement::signalled);
         }
     }
-    complete(index);
     return true;
 }
 
-void DeferredFences::complete(std::size_t index)
+void DeferredFences::complete(Pending& pending)
 {
-    if (completions_.size() == protocol::maximumVirtqueueSize)
+    if (completionCount_ == protocol::maximumVirtqueueSize)
         throw std::runtime_error("GPU fence completion overflow");
-    auto& pending = pending_[index];
     gating_ -= pending.fence.queueIndependent() ? 0 : 1;
     deviceTimeline_ -= pending.fence.ownTimeline ? 0 : 1;
-    completions_.push_back(Completion {
-        .requestId = pending.requestId,
-        .response = std::move(pending.response),
-    });
-    pending_.erase(pending_.begin() + static_cast<std::ptrdiff_t>(index));
+    auto& slot =
+        completions_[(completionHead_ + completionCount_) % protocol::maximumVirtqueueSize];
+    slot.requestId = pending.requestId;
+    slot.response = std::move(pending.response);
+    ++completionCount_;
 }
 
 bool DeferredFences::takeCompletion(Completion& completion)
 {
-    if (completions_.empty())
+    if (!hasCompletion())
         return false;
-    completion = std::move(completions_.front());
-    completions_.erase(completions_.begin());
+    completion = std::move(completions_[completionHead_]);
+    completionHead_ = (completionHead_ + 1) % protocol::maximumVirtqueueSize;
+    --completionCount_;
     return true;
 }
 
 void DeferredFences::clear() noexcept
 {
     pending_.clear();
-    completions_.clear();
+    Completion discarded;
+    while (takeCompletion(discarded)) {
+    }
+    completionHead_ = 0;
     ringEscapes_.clear();
     gating_ = 0;
     deviceTimeline_ = 0;
