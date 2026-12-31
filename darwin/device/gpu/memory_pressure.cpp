@@ -6,8 +6,7 @@
 
 namespace uml::gpu {
 
-void MemoryPressure::subscribe(const Reading& reading) noexcept
-{
+void MemoryPressure::subscribe(const Reading& reading) noexcept {
     if (subscribed_)
         return;
     *this = {};
@@ -17,8 +16,7 @@ void MemoryPressure::subscribe(const Reading& reading) noexcept
     queried_ = true;
 }
 
-void MemoryPressure::unsubscribe() noexcept
-{
+void MemoryPressure::unsubscribe() noexcept {
     *this = {};
 }
 
@@ -65,14 +63,11 @@ bool MemoryPressure::step(Clock::time_point now, const Reading& reading) noexcep
     return changed;
 }
 
-bool MemoryPressure::evaluate(
-    Clock::time_point now, const Reading& reading) noexcept
-{
+bool MemoryPressure::evaluate(Clock::time_point now, const Reading& reading) noexcept {
     if (!subscribed_)
         return false;
     bool raise = step(now, reading);
-    if (refusalUnraised_ &&
-        (!lastRefusalEvent_ || now - *lastRefusalEvent_ >= refusalInterval)) {
+    if (refusalUnraised_ && (!lastRefusalEvent_ || now - *lastRefusalEvent_ >= refusalInterval)) {
         raise = true;
         refusalUnraised_ = false;
         lastRefusalEvent_ = now;
@@ -81,11 +76,10 @@ bool MemoryPressure::evaluate(
 }
 
 MemoryPressure::State MemoryPressure::query(
-    Clock::time_point now, const Reading& reading) noexcept
-{
+    Clock::time_point now, const Reading& reading) noexcept {
     if (subscribed_)
         (void)step(now, reading);
-    State state {.pressure = pressure_};
+    State state{.pressure = pressure_};
     if (queried_ && reading.refusals > queriedRefusals_)
         state.refused = true;
     queriedRefusals_ = reading.refusals;
@@ -95,14 +89,12 @@ MemoryPressure::State MemoryPressure::query(
     return state;
 }
 
-bool MemoryPressure::reclaimDue(Clock::time_point now) const noexcept
-{
+bool MemoryPressure::reclaimDue(Clock::time_point now) const noexcept {
     return subscribed_ && high_ && !pressure_ && !reclaimedThisStretch_ &&
         (!lastReclaim_ || now - *lastReclaim_ >= reclaimInterval);
 }
 
-void MemoryPressure::reclaimed(Clock::time_point now, bool freed) noexcept
-{
+void MemoryPressure::reclaimed(Clock::time_point now, bool freed) noexcept {
     if (!subscribed_)
         return;
     lastReclaim_ = now;
@@ -110,9 +102,7 @@ void MemoryPressure::reclaimed(Clock::time_point now, bool freed) noexcept
     settledAt_ = freed ? now + settle : now;
 }
 
-std::optional<MemoryPressure::Clock::time_point> MemoryPressure::deadline()
-    const noexcept
-{
+std::optional<MemoryPressure::Clock::time_point> MemoryPressure::deadline() const noexcept {
     if (!subscribed_)
         return std::nullopt;
     std::optional<Clock::time_point> earliest;
@@ -124,9 +114,8 @@ std::optional<MemoryPressure::Clock::time_point> MemoryPressure::deadline()
         if (!reclaimedThisStretch_) {
             /* The reclaim is due, or due once the interval since the last
              * one has passed. */
-            consider(lastReclaim_
-                    ? std::max(*highSince_, *lastReclaim_ + reclaimInterval)
-                    : *highSince_);
+            consider(lastReclaim_ ? std::max(*highSince_, *lastReclaim_ + reclaimInterval)
+                                  : *highSince_);
         } else {
             consider(std::max(*highSince_ + sustain, settledAt_));
         }

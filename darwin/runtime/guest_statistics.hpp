@@ -24,14 +24,14 @@ namespace uml::runtime {
 [[nodiscard]] bool is_vcpu_carrier_name(std::string_view name) noexcept;
 
 struct GuestCpuTime final {
-	/* The carriers found: the guest's vCPUs that have come up. */
-	unsigned carriers{};
-	/* The user and system time those threads have used, in nanoseconds. A
+    /* The carriers found: the guest's vCPUs that have come up. */
+    unsigned carriers{};
+    /* The user and system time those threads have used, in nanoseconds. A
 	 * carrier that has ended takes its time with it, so the sum of a guest
 	 * that restarted starts again from zero. */
-	std::uint64_t nanoseconds{};
-	/* False when the process's threads could not be listed. */
-	bool listed{};
+    std::uint64_t nanoseconds{};
+    /* False when the process's threads could not be listed. */
+    bool listed{};
 };
 
 /* The CPU time of the process's vCPU carriers. It lists the process's threads
@@ -40,15 +40,15 @@ struct GuestCpuTime final {
 [[nodiscard]] GuestCpuTime guest_cpu_time() noexcept;
 
 struct GuestRamUsage final {
-	/* The guest's RAM, kernel image included. */
-	std::uint64_t ram_bytes{};
-	/* The part of it the host holds now: everything the guest has committed
+    /* The guest's RAM, kernel image included. */
+    std::uint64_t ram_bytes{};
+    /* The part of it the host holds now: everything the guest has committed
 	 * and not released, and the kernel image, which is never released. */
-	std::uint64_t held_bytes{};
-	/* The failed wiring operations on the guest's RAM (a commit or a
+    std::uint64_t held_bytes{};
+    /* The failed wiring operations on the guest's RAM (a commit or a
 	 * readmission of a range of pages), since the guest began
 	 * (memory/guest_ram_commitment.hpp). */
-	std::uint64_t wire_failures{};
+    std::uint64_t wire_failures{};
 };
 
 /* The guest's RAM and the part of it the host holds, or nothing before the
@@ -65,30 +65,30 @@ struct GuestRamUsage final {
  * something keeps anyway.
  */
 struct MemoryTerms final {
-	/* guest_ram_usage()'s held bytes; 0 without a guest. */
-	std::uint64_t guest_held{};
-	/* The host GPU's budget B and what the GPU held against it when its
+    /* guest_ram_usage()'s held bytes; 0 without a guest. */
+    std::uint64_t guest_held{};
+    /* The host GPU's budget B and what the GPU held against it when its
 	 * device last counted, and how long ago that was (-1: never); all 0
 	 * without a budget (platform/gpu_memory_figures.hpp). */
-	std::uint64_t gpu_budget{};
-	std::uint64_t gpu_held{};
-	std::int64_t gpu_age_ms{-1};
-	/* The footprint's graphics and media ledgers, compressed pages
+    std::uint64_t gpu_budget{};
+    std::uint64_t gpu_held{};
+    std::int64_t gpu_age_ms{-1};
+    /* The footprint's graphics and media ledgers, compressed pages
 	 * included. */
-	std::uint64_t graphics{};
-	std::uint64_t media{};
-	/* What the gadget caches hold, the accounts asked to shed included
+    std::uint64_t graphics{};
+    std::uint64_t media{};
+    /* What the gadget caches hold, the accounts asked to shed included
 	 * (cpu/gadget_cache_budget.hpp). */
-	std::uint64_t cache{};
-	/* The engine's domain heaps, committed (memory/domain_heap.hpp). */
-	std::uint64_t heaps{};
-	/* Every malloc zone's bytes, allocated to the zone and in use; 0 unless
+    std::uint64_t cache{};
+    /* The engine's domain heaps, committed (memory/domain_heap.hpp). */
+    std::uint64_t heaps{};
+    /* Every malloc zone's bytes, allocated to the zone and in use; 0 unless
 	 * asked for. */
-	std::uint64_t malloc_allocated{};
-	std::uint64_t malloc_in_use{};
-	/* The footprint's anonymous memory and its compressed share. */
-	std::uint64_t internal{};
-	std::uint64_t compressed{};
+    std::uint64_t malloc_allocated{};
+    std::uint64_t malloc_in_use{};
+    /* The footprint's anonymous memory and its compressed share. */
+    std::uint64_t internal{};
+    std::uint64_t compressed{};
 };
 
 /*
@@ -102,91 +102,91 @@ struct MemoryTerms final {
  * and its fields are zero.
  */
 struct RunFigures final {
-	/* The sources that answered. */
-	static constexpr std::uint32_t frames = 1U << 0;
-	static constexpr std::uint32_t host = 1U << 1;
-	static constexpr std::uint32_t cache = 1U << 2;
-	static constexpr std::uint32_t largest = 1U << 3;
-	static constexpr std::uint32_t cpu = 1U << 4;
-	static constexpr std::uint32_t carriers = 1U << 5;
-	static constexpr std::uint32_t usage = 1U << 6;
-	static constexpr std::uint32_t cycle_count = 1U << 7;
-	static constexpr std::uint32_t audio = 1U << 8;
-	static constexpr std::uint32_t background = 1U << 9;
-	static constexpr std::uint32_t jit_links = 1U << 10;
-	static constexpr std::uint32_t x86_jit = 1U << 11;
-	/* Its engines' requests to the translated code store are timed. */
-	static constexpr std::uint32_t x86_jit_time = 1U << 12;
-	static constexpr std::uint32_t sound = 1U << 13;
-	static constexpr std::uint32_t screen = 1U << 14;
-	std::uint32_t sources{};
+    /* The sources that answered. */
+    static constexpr std::uint32_t frames = 1U << 0;
+    static constexpr std::uint32_t host = 1U << 1;
+    static constexpr std::uint32_t cache = 1U << 2;
+    static constexpr std::uint32_t largest = 1U << 3;
+    static constexpr std::uint32_t cpu = 1U << 4;
+    static constexpr std::uint32_t carriers = 1U << 5;
+    static constexpr std::uint32_t usage = 1U << 6;
+    static constexpr std::uint32_t cycle_count = 1U << 7;
+    static constexpr std::uint32_t audio = 1U << 8;
+    static constexpr std::uint32_t background = 1U << 9;
+    static constexpr std::uint32_t jit_links = 1U << 10;
+    static constexpr std::uint32_t x86_jit = 1U << 11;
+    /* Its engines' requests to the translated code store are timed. */
+    static constexpr std::uint32_t x86_jit_time = 1U << 12;
+    static constexpr std::uint32_t sound = 1U << 13;
+    static constexpr std::uint32_t screen = 1U << 14;
+    std::uint32_t sources{};
 
-	/* Scanout flushes since the process began (platform/frame_figures.hpp),
+    /* Scanout flushes since the process began (platform/frame_figures.hpp),
 	 * and the longest gap between two since the previous reading. */
-	std::uint64_t flushes{};
-	std::uint64_t longest_gap_ns{};
-	/* Actual drawable presentations on a device, independently of flushes. */
-	std::uint64_t shown{};
-	std::uint64_t shown_gap_ns{};
-	std::uint64_t shown_20ms{};
-	std::uint64_t shown_50ms{};
-	/* The stall watch's last observation (platform/host_state_figures.hpp):
+    std::uint64_t flushes{};
+    std::uint64_t longest_gap_ns{};
+    /* Actual drawable presentations on a device, independently of flushes. */
+    std::uint64_t shown{};
+    std::uint64_t shown_gap_ns{};
+    std::uint64_t shown_20ms{};
+    std::uint64_t shown_50ms{};
+    /* The stall watch's last observation (platform/host_state_figures.hpp):
 	 * the thermal state, 0 nominal to 3 critical, and the memory pressure
 	 * level, 0 normal to 2 critical. */
-	std::uint8_t thermal{};
-	std::uint8_t pressure{};
-	/* The gadget cache ledger's relief counters since the process began, and
+    std::uint8_t thermal{};
+    std::uint8_t pressure{};
+    /* The gadget cache ledger's relief counters since the process began, and
 	 * the bytes of its largest open account (cpu/gadget_cache_budget.hpp). */
-	std::uint64_t reliefs{};
-	std::uint64_t shed_accounts{};
-	std::uint64_t renewals{};
-	std::uint64_t largest_open{};
-	/* The process's user and system time, and the carriers' (guest_cpu_time),
+    std::uint64_t reliefs{};
+    std::uint64_t shed_accounts{};
+    std::uint64_t renewals{};
+    std::uint64_t largest_open{};
+    /* The process's user and system time, and the carriers' (guest_cpu_time),
 	 * in nanoseconds. */
-	std::uint64_t cpu_ns{};
-	std::uint64_t carrier_ns{};
-	/* From the system's power information of the task (task_info,
+    std::uint64_t cpu_ns{};
+    std::uint64_t carrier_ns{};
+    /* From the system's power information of the task (task_info,
 	 * TASK_POWER_INFO_V2, on every platform): the part of the process's CPU
 	 * time spent on performance cores, and its energy in nanojoules. */
-	std::uint64_t performance_ns{};
-	std::uint64_t energy_nj{};
-	/* The CPU cycles the process has run, from proc_pid_rusage where
+    std::uint64_t performance_ns{};
+    std::uint64_t energy_nj{};
+    /* The CPU cycles the process has run, from proc_pid_rusage where
 	 * <libproc.h> exists (macOS); iOS has no such source. */
-	std::uint64_t cycles{};
-	/* The host output's underruns since the process began
+    std::uint64_t cycles{};
+    /* The host output's underruns since the process began
 	 * (platform/audio_figures.hpp). */
-	std::uint64_t audio_underruns{};
-	/* How long the application has held the guest's vCPUs down (the background
+    std::uint64_t audio_underruns{};
+    /* How long the application has held the guest's vCPUs down (the background
 	 * throttle) and raised them (the sound's quality of service), the stretch in
 	 * progress counted, in nanoseconds (platform/background_figures.hpp). */
-	std::uint64_t throttle_ns{};
-	std::uint64_t raise_ns{};
-	/* The AArch32 JIT's warm entries into blocks that a full table of links
+    std::uint64_t throttle_ns{};
+    std::uint64_t raise_ns{};
+    /* The AArch32 JIT's warm entries into blocks that a full table of links
 	 * left unlinked, and the caches it recycled for them, since the process
 	 * began (platform/jit_link_figures.hpp). */
-	std::uint64_t jit_unlinked_hits{};
-	std::uint64_t jit_link_recycles{};
-	std::uint64_t a64_capacity_recycles{};
-	/* What the x86-64 JIT has made, placed, dropped and kept since the
+    std::uint64_t jit_unlinked_hits{};
+    std::uint64_t jit_link_recycles{};
+    std::uint64_t a64_capacity_recycles{};
+    /* What the x86-64 JIT has made, placed, dropped and kept since the
 	 * process began, and the CPU time of its store requests, in
 	 * nanoseconds; then
 	 * the sizes of the run, all zero where it has no plan
 	 * (platform/x86_jit_figures.hpp). */
-	std::uint64_t jit_made{};
-	std::uint64_t jit_placed{};
-	std::uint64_t jit_evicted{};
-	std::uint64_t jit_wrapped{};
-	std::uint64_t jit_lost{};
-	std::uint64_t jit_kept{};
-	std::uint64_t jit_timed_ns{};
-	std::uint32_t jit_vcpus{};
-	std::uint32_t jit_spaces{};
-	std::uint32_t jit_pool_kib{};
-	std::uint32_t jit_store_kib{};
-	std::uint32_t jit_region_mib{};
-	/* The last of what the host's sound output and audio session did
+    std::uint64_t jit_made{};
+    std::uint64_t jit_placed{};
+    std::uint64_t jit_evicted{};
+    std::uint64_t jit_wrapped{};
+    std::uint64_t jit_lost{};
+    std::uint64_t jit_kept{};
+    std::uint64_t jit_timed_ns{};
+    std::uint32_t jit_vcpus{};
+    std::uint32_t jit_spaces{};
+    std::uint32_t jit_pool_kib{};
+    std::uint32_t jit_store_kib{};
+    std::uint32_t jit_region_mib{};
+    /* The last of what the host's sound output and audio session did
 	 * (platform/audio_figures.hpp); its bit says there is something. */
-	::uml::platform::SoundFigures sound_figures{};
+    ::uml::platform::SoundFigures sound_figures{};
 };
 
 /* The figures now; any thread, and it never waits on the guest. `session_begins`
@@ -212,12 +212,11 @@ struct RunFigures final {
  */
 class GuestRamRetirementScope final {
 public:
-	GuestRamRetirementScope() noexcept;
-	~GuestRamRetirementScope();
+    GuestRamRetirementScope() noexcept;
+    ~GuestRamRetirementScope();
 
-	GuestRamRetirementScope(const GuestRamRetirementScope &) = delete;
-	GuestRamRetirementScope &operator=(
-		const GuestRamRetirementScope &) = delete;
+    GuestRamRetirementScope(const GuestRamRetirementScope&) = delete;
+    GuestRamRetirementScope& operator=(const GuestRamRetirementScope&) = delete;
 };
 
 } // namespace uml::runtime

@@ -49,39 +49,39 @@ public:
     /* The figures one evaluation reads, at one instant. */
     struct Reading {
         /* B; 0 when the process has no budget. */
-        std::uint64_t budgetBytes {};
+        std::uint64_t budgetBytes{};
         /* The pool's usage: what a reservation is refused by. */
-        std::uint64_t usageBytes {};
+        std::uint64_t usageBytes{};
         /* Allocations refused so far. */
-        std::uint64_t refusals {};
+        std::uint64_t refusals{};
         /* C, the usage the pool refuses above; B when 0. */
-        std::uint64_t ceilingBytes {};
+        std::uint64_t ceilingBytes{};
         [[nodiscard]] bool nearCeiling() const noexcept;
     };
 
     /* What a reply reports. */
     struct State {
-        bool pressure {};
+        bool pressure{};
         /* An allocation was refused since the previous reply. */
-        bool refused {};
+        bool refused{};
     };
 
     /* The guest subscribed. Nothing changes when it already has: every query
      * of an armed reclaimer carries the subscription. */
     void subscribe(const Reading& reading) noexcept;
     void unsubscribe() noexcept;
-    [[nodiscard]] bool subscribed() const noexcept { return subscribed_; }
+    [[nodiscard]] bool subscribed() const noexcept {
+        return subscribed_;
+    }
 
     /* The figures or the time changed. Returns whether the event is to be
      * raised now. */
-    [[nodiscard]] bool evaluate(
-        Clock::time_point now, const Reading& reading) noexcept;
+    [[nodiscard]] bool evaluate(Clock::time_point now, const Reading& reading) noexcept;
 
     /* The reply to a query, evaluated at `now`: the state the guest is told,
      * so a change it carries needs no event. The refusals it reports are
      * consumed. */
-    [[nodiscard]] State query(
-        Clock::time_point now, const Reading& reading) noexcept;
+    [[nodiscard]] State query(Clock::time_point now, const Reading& reading) noexcept;
 
     /* Whether the caller is to run the host's reclaim now: the condition holds
      * and the host has not tried to free memory since it began to. Read after
@@ -95,29 +95,30 @@ public:
      * that has passed means now. */
     [[nodiscard]] std::optional<Clock::time_point> deadline() const noexcept;
 
-    [[nodiscard]] bool pressure() const noexcept { return pressure_; }
+    [[nodiscard]] bool pressure() const noexcept {
+        return pressure_;
+    }
 
 private:
     /* Updates the condition, the pressure and the refusals, and returns
      * whether the pressure changed. */
-    [[nodiscard]] bool step(
-        Clock::time_point now, const Reading& reading) noexcept;
+    [[nodiscard]] bool step(Clock::time_point now, const Reading& reading) noexcept;
 
-    bool subscribed_ {};
-    bool high_ {};
-    bool pressure_ {};
-    bool queried_ {};
-    bool refusalUnraised_ {};
+    bool subscribed_{};
+    bool high_{};
+    bool pressure_{};
+    bool queried_{};
+    bool refusalUnraised_{};
     /* A reclaim has run since the condition began to hold. */
-    bool reclaimedThisStretch_ {};
-    std::uint64_t seenRefusals_ {};
-    std::uint64_t queriedRefusals_ {};
+    bool reclaimedThisStretch_{};
+    std::uint64_t seenRefusals_{};
+    std::uint64_t queriedRefusals_{};
     std::optional<Clock::time_point> highSince_;
     std::optional<Clock::time_point> calmSince_;
     std::optional<Clock::time_point> lastRefusalEvent_;
     std::optional<Clock::time_point> lastReclaim_;
     /* When the figure shows what the last reclaim freed. */
-    Clock::time_point settledAt_ {};
+    Clock::time_point settledAt_{};
 };
 
 } // namespace uml::gpu

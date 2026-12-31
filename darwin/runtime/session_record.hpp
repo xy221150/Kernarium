@@ -164,15 +164,15 @@ inline constexpr std::size_t session_storage_slot_bytes = 256;
 inline constexpr std::size_t session_camera_slot_bytes = 1024;
 inline constexpr std::size_t session_graphics_slot_bytes = 16384;
 inline constexpr std::size_t session_network_offset =
-	session_memory_slot_bytes + session_stall_slot_bytes;
+    session_memory_slot_bytes + session_stall_slot_bytes;
 inline constexpr std::size_t session_storage_offset =
-	session_network_offset + session_network_slot_bytes;
+    session_network_offset + session_network_slot_bytes;
 inline constexpr std::size_t session_camera_offset =
-	session_storage_offset + session_storage_slot_bytes;
+    session_storage_offset + session_storage_slot_bytes;
 inline constexpr std::size_t session_graphics_offset =
-	session_camera_offset + session_camera_slot_bytes;
+    session_camera_offset + session_camera_slot_bytes;
 inline constexpr std::size_t session_state_offset =
-	session_graphics_offset + session_graphics_slot_bytes;
+    session_graphics_offset + session_graphics_slot_bytes;
 /* The kernel output the state quotes, and the most the state ever takes: its
  * lines, a message and that output, which is the boot's own. Once the ring has
  * dropped output of that boot the state quotes it from its first complete
@@ -184,12 +184,11 @@ inline constexpr std::size_t session_state_offset =
  * drops or replaces, and on word boundaries: a longer word that holds one is
  * kept. */
 inline constexpr std::size_t session_kernel_output_bytes = 4096;
-inline constexpr std::size_t session_state_max_bytes =
-	session_kernel_output_bytes + 1024;
+inline constexpr std::size_t session_state_max_bytes = session_kernel_output_bytes + 1024;
 /* The size the file has from a session's begin on: the state's area is always
  * written whole. */
 inline constexpr std::size_t session_record_max_bytes =
-	session_state_offset + session_state_max_bytes;
+    session_state_offset + session_state_max_bytes;
 inline constexpr unsigned memory_history_recent = 24;
 inline constexpr unsigned memory_history_older = 24;
 inline constexpr unsigned memory_history_older_stride = 15;
@@ -200,16 +199,13 @@ inline constexpr unsigned memory_history_older_stride = 15;
  * as at boot and while a game loads, a steady footprint takes none, and a
  * footprint that climbs to the limit has a reading from at most one step
  * below its top. */
-inline constexpr std::uint64_t memory_malloc_peak_step_bytes =
-	std::uint64_t{64} << 20;
+inline constexpr std::uint64_t memory_malloc_peak_step_bytes = std::uint64_t{64} << 20;
 
 /* The rule above; `read_peak` is the highest footprint a reading was taken
  * at. */
-[[nodiscard]] constexpr bool memory_malloc_reading_due(bool read_before,
-	std::uint64_t footprint, std::uint64_t read_peak) noexcept
-{
-	return !read_before ||
-		footprint >= read_peak + memory_malloc_peak_step_bytes;
+[[nodiscard]] constexpr bool memory_malloc_reading_due(
+    bool read_before, std::uint64_t footprint, std::uint64_t read_peak) noexcept {
+    return !read_before || footprint >= read_peak + memory_malloc_peak_step_bytes;
 }
 
 /* What the checkpoint asks for the footprint's terms, malloc's included when
@@ -234,23 +230,23 @@ void set_run_figures_reader(RunFiguresReader reader) noexcept;
  * one counts). The record writes the difference between the reading at the
  * session's start and the reading at each checkpoint and at its end. */
 struct SessionNetworkCounts final {
-	std::uint64_t dns_answered{};
-	std::uint64_t dns_policy_denied{};
-	std::uint64_t dns_timed_out{};
-	std::uint64_t dns_failed{};
-	std::uint64_t dhcp_discovers{};
-	std::uint64_t dhcp_requests{};
-	std::uint64_t dhcp_acks{};
-	std::uint64_t tcp_attempts{};
-	std::uint64_t tcp_established{};
-	std::uint64_t tcp_unreachable{};
-	std::uint64_t tcp_reset{};
+    std::uint64_t dns_answered{};
+    std::uint64_t dns_policy_denied{};
+    std::uint64_t dns_timed_out{};
+    std::uint64_t dns_failed{};
+    std::uint64_t dhcp_discovers{};
+    std::uint64_t dhcp_requests{};
+    std::uint64_t dhcp_acks{};
+    std::uint64_t tcp_attempts{};
+    std::uint64_t tcp_established{};
+    std::uint64_t tcp_unreachable{};
+    std::uint64_t tcp_reset{};
 };
 
 /* What the checkpoints and the end ask for the network's counts: false when
  * the guest has no network. Any thread, a signal handler included: it takes no
  * lock and allocates nothing. */
-using SessionNetworkReader = bool (*)(SessionNetworkCounts &) noexcept;
+using SessionNetworkReader = bool (*)(SessionNetworkCounts&) noexcept;
 
 /* The reader the sessions use from now on; null for none, which leaves the
  * network slot without counts. */
@@ -261,9 +257,9 @@ void set_network_counts_reader(SessionNetworkReader reader) noexcept;
  * record keeps how many times a denial began during the session, the session's
  * start included when one was under way, and the one in force. Any thread. */
 enum class NetworkNotice : std::uint8_t {
-	none,
-	cellular_denied,
-	wifi_denied,
+    none,
+    cellular_denied,
+    wifi_denied,
 };
 
 void set_network_notice(NetworkNotice notice) noexcept;
@@ -280,50 +276,46 @@ void capture_process_entitlements() noexcept;
  * slot. `kind` is the call; `storage` is what the guest confirmed of its own
  * writeback, and `suspension` whether the call put it to sleep. */
 enum class SettleKind : std::uint8_t {
-	sync,
-	quiesce,
-	quiesce_resident,
+    sync,
+    quiesce,
+    quiesce_resident,
 };
 
 enum class GuestStorage : std::uint8_t {
-	/* The zero value claims nothing: no call reported. A record never holds
+    /* The zero value claims nothing: no call reported. A record never holds
 	 * it. */
-	not_reported,
-	/* The guest ran sync(2) to its return and said so. */
-	confirmed,
-	/* No guest was running: there was nothing to settle. */
-	no_guest,
-	/* The guest was asked and did not confirm in time, or only started the
+    not_reported,
+    /* The guest ran sync(2) to its return and said so. */
+    confirmed,
+    /* No guest was running: there was nothing to settle. */
+    no_guest,
+    /* The guest was asked and did not confirm in time, or only started the
 	 * writeback, or the host could not ask. */
-	unconfirmed,
-	/* The guest refused the request. */
-	refused,
-	/* A guest was running and its console could not be reached. */
-	unreachable,
+    unconfirmed,
+    /* The guest refused the request. */
+    refused,
+    /* A guest was running and its console could not be reached. */
+    unreachable,
 };
 
 enum class SettleSuspension : std::uint8_t {
-	not_asked,
-	suspended,
-	not_suspended,
+    not_asked,
+    suspended,
+    not_suspended,
 };
 
 /* Whether the guest's storage counts as settled: it confirmed its writeback,
  * or there was no guest. Anything else leaves dirty pages the host cannot see
  * in a guest that may still run. */
-[[nodiscard]] constexpr bool guest_storage_settled(GuestStorage storage)
-	noexcept
-{
-	return storage == GuestStorage::confirmed ||
-		storage == GuestStorage::no_guest;
+[[nodiscard]] constexpr bool guest_storage_settled(GuestStorage storage) noexcept {
+    return storage == GuestStorage::confirmed || storage == GuestStorage::no_guest;
 }
 
 /* Records one settle in the storage slot of the session that is open: a count
  * of all of them and of those that left the storage unsettled, and the last
  * one's kind, outcome and time. Nothing without an open session. Any thread
  * but a signal handler: it may wait for another writer of the slot. */
-void note_guest_settle(SettleKind kind, GuestStorage storage,
-	SettleSuspension suspension) noexcept;
+void note_guest_settle(SettleKind kind, GuestStorage storage, SettleSuspension suspension) noexcept;
 
 /* How many of the last stills that did not end in a picture the camera slot
  * names, the newest of them. */
@@ -335,8 +327,7 @@ inline constexpr unsigned session_camera_failures_kept = 8;
  * the slot, oldest first, are left out). The camera device reports one through
  * its owner for each. Nothing without an open session. Any thread but a signal
  * handler: it may wait for another writer of the slot. */
-void note_camera_still_failure(
-	const uml::platform::CameraStillFailure &failure) noexcept;
+void note_camera_still_failure(const uml::platform::CameraStillFailure& failure) noexcept;
 
 /* The cameras the camera slot keeps a note of: the guest's numbers 0 to 7 (the
  * camera device offers at most eight). */
@@ -348,22 +339,21 @@ inline constexpr unsigned session_cameras_kept = 8;
  * (note_camera_still_failure's rules for the rest). The camera device reports
  * each change through its owner. Nothing without an open session, and nothing
  * for a camera number the slot has no room for. */
-void note_camera_presentation(
-	const uml::platform::CameraPresentation &presentation) noexcept;
+void note_camera_presentation(const uml::platform::CameraPresentation& presentation) noexcept;
 
 enum class SessionEnd : std::uint8_t {
-	running,
-	powered_off,
-	restarted,
-	stopped,
-	failed,
-	guest_panic,
-	kernel_abort,
-	kernel_exit,
-	hibernation_restore_failed,
-	process_exit,
-	host_fault,
-	restart_loop,
+    running,
+    powered_off,
+    restarted,
+    stopped,
+    failed,
+    guest_panic,
+    kernel_abort,
+    kernel_exit,
+    hibernation_restore_failed,
+    process_exit,
+    host_fault,
+    restart_loop,
 };
 
 /* The record's word for `end`. */
@@ -372,20 +362,18 @@ enum class SessionEnd : std::uint8_t {
 /* The descriptors that kernel arguments name as console output (con, conN,
  * ssl or sslN set to fd:IN,fd:OUT or fd:BOTH). */
 [[nodiscard]] std::size_t console_output_descriptors(
-	std::span<const std::string> kernel_arguments, std::span<int> descriptors)
-	noexcept;
+    std::span<const std::string> kernel_arguments, std::span<int> descriptors) noexcept;
 
 /* Opens the record at `path` for the session that is about to boot and
  * writes "running"; the console output the kernel writes to the descriptors
  * the arguments name is kept from here on. An empty path keeps no record.
  * Returns false, after one log line, when the file cannot be opened. */
-bool begin_session_record(std::string_view path,
-	std::span<const std::string> kernel_arguments) noexcept;
+bool begin_session_record(
+    std::string_view path, std::span<const std::string> kernel_arguments) noexcept;
 
 /* Ends the session with `end` and `status`, the run's result or the exit
  * status. The first end of a session wins; a later one changes nothing. */
-void end_session_record(SessionEnd end, int status,
-	std::string_view message = {}) noexcept;
+void end_session_record(SessionEnd end, int status, std::string_view message = {}) noexcept;
 
 /* The run loop's guard stopped a guest that kept restarting early: the record
  * of its last boot, which ended "restarted" because that boot asked for one,
@@ -393,8 +381,7 @@ void end_session_record(SessionEnd end, int status,
  * Only the record of a session that ended restarted changes, once: a stop, a
  * failure or any other end, and a record that is open, stay as they are. The
  * kernel output and the boot's facts are those of the last boot. */
-void end_session_restart_loop(int status, std::string_view message = {})
-	noexcept;
+void end_session_restart_loop(int status, std::string_view message = {}) noexcept;
 
 /* A fault of the host's own code ends the process: records host_fault with
  * the signal as the status and "signal=N pc=0x... address=0x..." as the
@@ -403,8 +390,8 @@ void end_session_restart_loop(int status, std::string_view message = {})
  * only formats into static storage and makes system calls, so a signal
  * handler may call it; device/guest_end/host_fault.hpp's observer is the
  * way a launcher hands it the fault. */
-void record_host_signal(int signal, std::uintptr_t program_counter,
-	std::uintptr_t address) noexcept;
+void record_host_signal(
+    int signal, std::uintptr_t program_counter, std::uintptr_t address) noexcept;
 
 /* The guest kernel crashed and the process is about to abort: records a
  * guest_panic with the kernel's panic message when its output carries one,
@@ -424,16 +411,15 @@ void checkpoint_session_memory() noexcept;
  * before each run; any thread. For a guest that reports its boot the state
  * says "boot completed", "boot unfinished" or "boot unobserved" and "restarts
  * N"; for the others it says none and the checkpoints leave the state alone. */
-void set_session_boot_facts(bool console_reports_completion,
-	unsigned restarts) noexcept;
+void set_session_boot_facts(bool console_reports_completion, unsigned restarts) noexcept;
 
 /* Which ramdisk a boot starts the guest with, as the state says it: the
  * release's own, the root image's (Magisk patched in) or recovery's. */
 enum class BootRamdisk : std::uint8_t {
-	unreported,
-	stock,
-	root,
-	recovery,
+    unreported,
+    stock,
+    root,
+    recovery,
 };
 
 /* The ramdisk of the boot that begins, once the host has chosen it (after
@@ -485,12 +471,11 @@ void write_session_stall_slot(std::string_view slot) noexcept;
 void write_session_graphics_slot(std::string_view slot) noexcept;
 
 /* The loader's resolution of the kernel's write import. */
-ssize_t kernel_write(int descriptor, const void *buffer, std::size_t length)
-	noexcept;
+ssize_t kernel_write(int descriptor, const void* buffer, std::size_t length) noexcept;
 
 /* kernel_write for the import named `name` (write, with or without the
  * leading underscore the Darwin SDK's asm labels add), else nullptr. */
-[[nodiscard]] void *kernel_output_import(const char *name) noexcept;
+[[nodiscard]] void* kernel_output_import(const char* name) noexcept;
 
 /* Whether the kernel's console output, since the session began, said that an
  * Android guest finished booting (console_boot_signal.hpp). It is false for a
@@ -513,8 +498,7 @@ std::size_t kernel_output_tail(std::span<char> buffer) noexcept;
 
 /* The registers of the last host-fault report in `output` (the text after
  * "Darwin host fault: " on its "signal=" line), or empty. */
-[[nodiscard]] std::string_view host_fault_message(std::string_view output)
-	noexcept;
+[[nodiscard]] std::string_view host_fault_message(std::string_view output) noexcept;
 
 /* Forgets the session: points the record's descriptor at /dev/null and drops
  * the kept output. For tests. */
