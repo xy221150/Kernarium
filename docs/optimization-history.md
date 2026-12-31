@@ -343,6 +343,7 @@ work, and several image workloads were dominated by pair-vector transfers.
 
 | Attempt | Disposition and lesson |
 | --- | --- |
+| Check Android launch readiness over one ADB connection | Kept. Cold launches authenticate once per poll. Independent streams retain their exit status and timeout, and a disconnect restarts the checks on a fresh connection. |
 | Keep the native display out of App Nap | Accepted. Bimodal launch times on the macOS native display were App Nap: an occluded window or locked screen put every emulator thread in the background band. The display holds a latency-critical activity; record thread priorities with any host timing. |
 | Look for a launch regression in recent emulator, GPU, and release changes | Measured; none found. The apparent regression was App Nap stretching the platform work around Unity's own phases. |
 | One flat catalog index for the builder's per-instruction contract probe | Measured, not adopted. One open-addressed table made the probe a tenth faster, but translation is a small share of launch CPU, so the gain was inside launch noise. |
@@ -557,6 +558,7 @@ often a fast path is taken before assuming its cost is the thing to reduce.
 
 | Attempt | Disposition and lesson |
 | --- | --- |
+| Retire GPU fences in batches and return replies through fixed FIFO slots | Kept. Compact the surviving requests once, preserving timeline order even when a renderer query fails midway. |
 | Pick up a compatible scanout that arrives during drawable acquisition | Kept. A nonblocking recheck can show the latest texture and crop in the same pass while preserving pending layer changes. |
 | Detect a fast run following a slow scene before the display link's long window fills | Kept. Two consecutive samples of sustained demand reject a catch-up frame. Require confirmation before rearming the shortcut. |
 | Reserve space for short descriptor chains and build request snapshots directly from their segments | Kept. The common split request needs fewer allocations and a large payload avoids a clearing pass. Deferred requests still own the bytes. |
@@ -919,6 +921,7 @@ not; a timed result is a separate run on a quiet host and on the phone.
 
 | Attempt | Disposition and lesson |
 | --- | --- |
+| Describe branch and ADR displacements with shared encoding masks | Kept. A biased range check covers reach and alignment, and a second pass writes each field only after the whole unit passes. Saving offsets on the stack added work on mixed code. |
 | Probe the untagged page for a linked MOPS triple under top-byte ignore | Kept. Android tags many heap pointers. Keep both tags for register writeback and compare the complete cached permission keys. |
 | Reuse evicted validation copies by length before growing the used portion of the pool | Kept. The unused tail can still serve a different length. Count packed Thumb halfwords in whole words. |
 | Fetch a page-bounded window of A64 instructions for the superblock scan | Kept. Batching the execute lookup pays for the extra bytes in ordinary blocks, though a single terminating word costs more. Do not cross a page until the scanner asks for it. |
