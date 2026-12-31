@@ -33,7 +33,8 @@ public enum AndroidAppReadiness {
     public static let limit = Duration.seconds(30)
 
     static let bootCompletedCommand = "getprop sys.boot_completed"
-    static let homeCommand = "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME"
+    static let homeCommand =
+        "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME"
     /// The first-run setup, for the user who is in the foreground (the shell's
     /// own default is the system user).
     static let setupCommand = "settings --user current get secure user_setup_complete"
@@ -86,7 +87,7 @@ public enum AndroidAppReadiness {
     /// prints: its last line is `package/class`.
     static func homePackage(in text: String) -> String? {
         guard let line = text.split(whereSeparator: \.isNewline).last?.trimmingCharacters(in: .whitespaces),
-              let slash = line.firstIndex(of: "/")
+            let slash = line.firstIndex(of: "/")
         else { return nil }
         let package = String(line[..<slash])
         return AndroidComponent.isPackageName(package) ? package : nil

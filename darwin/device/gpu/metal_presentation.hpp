@@ -23,7 +23,7 @@ struct MetalPresentationState;
  * pixels from the top left. The rest of the drawable is the clear colour. */
 struct PresentedGeometry final {
     DisplaySize content;
-    DisplayRotation rotation {DisplayRotation::upright};
+    DisplayRotation rotation{DisplayRotation::upright};
     AspectFitRectangle viewport;
 };
 
@@ -47,17 +47,13 @@ enum class DrawResult : std::uint8_t {
  * the frame the draw claimed (0 when it claimed none): the frame whose
  * budget the wait is counted against. */
 struct DrawOutcome {
-    DrawResult result {DrawResult::done};
-    double drawableWaitSeconds {};
-    std::uint64_t frame {};
+    DrawResult result{DrawResult::done};
+    double drawableWaitSeconds{};
+    std::uint64_t frame{};
 
     DrawOutcome() = default;
     DrawOutcome(DrawResult drawResult, double waitSeconds = 0.0, std::uint64_t claimed = 0) noexcept
-        : result(drawResult)
-        , drawableWaitSeconds(waitSeconds)
-        , frame(claimed)
-    {
-    }
+        : result(drawResult), drawableWaitSeconds(waitSeconds), frame(claimed) {}
 };
 
 // Common newest-frame-wins Metal timeline used by the AppKit and UIKit shells.
@@ -75,9 +71,7 @@ public:
     [[nodiscard]] ScanoutFramebuffer& framebuffer() noexcept;
     [[nodiscard]] const ScanoutFramebuffer& framebuffer() const noexcept;
     [[nodiscard]] bool resize(
-        std::uint32_t width,
-        std::uint32_t height,
-        bool requestRedraw = true) noexcept;
+        std::uint32_t width, std::uint32_t height, bool requestRedraw = true) noexcept;
     [[nodiscard]] DisplayRotation rotation() const noexcept;
     /* Rotates only host presentation. The guest scanout dimensions and
      * contents remain unchanged. */
@@ -105,15 +99,12 @@ public:
      * exception of `write` leaves the frame as it was and reaches the
      * caller. */
     [[nodiscard]] bool updateCpuFrame(
-        const FrameDescription& description,
-        const std::function<bool(ScanoutFramebuffer&)>& write);
-    [[nodiscard]] PresentOutcome present(
-        const MetalScanout& scanout) noexcept;
+        const FrameDescription& description, const std::function<bool(ScanoutFramebuffer&)>& write);
+    [[nodiscard]] PresentOutcome present(const MetalScanout& scanout) noexcept;
     /* `budget` is what the draw may still wait for a drawable: it asks the
      * view for one only while the frame it claims has budget left. */
     DrawOutcome draw(
-        void* nativeView,
-        DrawableBudget budget = DrawableBudget::unlimited()) noexcept;
+        void* nativeView, DrawableBudget budget = DrawableBudget::unlimited()) noexcept;
     /* The same into the next drawable of a CAMetalLayer, which need belong to
      * no window and then has no display link to ask for a frame: whoever owns
      * the layer calls this from the redraw callback. */
@@ -144,10 +135,7 @@ public:
      * work, and the permission it gives is kept until that work is
      * committed; a capture it refuses completes as `gpuHeld` having begun
      * none. Memory the capture took is released when it ends. */
-    void captureFrame(
-        CaptureGeometry geometry,
-        DisplaySize drawable,
-        CaptureAdmission admit,
+    void captureFrame(CaptureGeometry geometry, DisplaySize drawable, CaptureAdmission admit,
         FrameCaptureCompletion done) noexcept;
     /* captureFrame() to a written file: the frame is encoded on a host queue
      * (encodeCaptureLater) and `done` is given the PNG, or the reason there
@@ -163,7 +151,7 @@ public:
      * published. A direct scanout counts itself in present(). */
     void recordGuestUpdate() noexcept;
     /* How long shutdown() waits for the frame that is on the GPU. */
-    static constexpr std::chrono::milliseconds shutdownFrameWait {2000};
+    static constexpr std::chrono::milliseconds shutdownFrameWait{2000};
     /* Waits, for at most `timeout`, until nothing of this presentation is on
      * the host GPU (the frame of the view, a frame of the mirror, a capture's
      * picture or readback); whether nothing is. It stops nothing: the exit

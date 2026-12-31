@@ -112,8 +112,7 @@ void checkFallbackUpload(MetalPresentation& presentation, id<MTLDevice> device) 
             "the recovered upload did not reach the drawable request");
         return;
     }
-    require(presentation.settle(std::chrono::seconds(5)),
-        "the upload did not recover");
+    require(presentation.settle(std::chrono::seconds(5)), "the upload did not recover");
     const auto after = presentation.statistics();
     require(after.scanoutPasses == before.scanoutPasses + 1 &&
             after.presentedFrames == before.presentedFrames + 1,

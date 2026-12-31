@@ -244,7 +244,8 @@ nonisolated struct AdbGuestOperations: Sendable {
         let trail = BugReportTrail()
         let device = device
         do {
-            let file = try await AdbOperationRunner.run(identity: identity, clock: clock, connector: connector) { session in
+            let file = try await AdbOperationRunner.run(identity: identity, clock: clock, connector: connector) {
+                session in
                 try BugReportOperation.run(session: session, device: device, trail: trail, update: update)
             }
             if Task.isCancelled {

@@ -19,20 +19,10 @@
 namespace uml::gpu {
 namespace {
 
-[[nodiscard]] bool changeFenceTimer(
-    int queue,
-    std::uint16_t flags,
-    std::intptr_t microseconds)
-{
-    struct kevent change {};
+[[nodiscard]] bool changeFenceTimer(int queue, std::uint16_t flags, std::intptr_t microseconds) {
+    struct kevent change{};
     EV_SET(
-        &change,
-        fenceTimerIdentifier,
-        EVFILT_TIMER,
-        flags,
-        NOTE_USECONDS,
-        microseconds,
-        nullptr);
+        &change, fenceTimerIdentifier, EVFILT_TIMER, flags, NOTE_USECONDS, microseconds, nullptr);
     int result;
     do {
         result = ::kevent(queue, &change, 1, nullptr, 0, nullptr);
@@ -43,38 +33,30 @@ namespace {
 } // namespace
 
 DeferredFences::DeferredFences(Clock::duration window)
-    : completions_(protocol::maximumVirtqueueSize), window_(window)
-{
+    : completions_(protocol::maximumVirtqueueSize), window_(window) {
     pending_.reserve(protocol::maximumVirtqueueSize);
 }
 
-bool DeferredFences::full() const noexcept
-{
+bool DeferredFences::full() const noexcept {
     return pending_.size() + completionCount_ >= protocol::maximumVirtqueueSize;
 }
 
-std::size_t DeferredFences::busyCount(std::uint32_t contextId) const noexcept
-{
-    return static_cast<std::size_t>(std::count_if(
-        pending_.begin(),
-        pending_.end(),
-        [contextId](const Pending& pending) {
+std::size_t DeferredFences::busyCount(std::uint32_t contextId) const noexcept {
+    return static_cast<std::size_t>(
+        std::count_if(pending_.begin(), pending_.end(), [contextId](const Pending& pending) {
             return !pending.answered && !pending.fence.venus &&
                 pending.fence.contextId == contextId;
         }));
 }
 
-bool DeferredFences::holdsFenceOn(const DeferredFence& timeline) const noexcept
-{
+bool DeferredFences::holdsFenceOn(const DeferredFence& timeline) const noexcept {
     if (!timeline.ownTimeline)
         return deviceTimeline_ != 0;
     return holdsRing(pending_, timeline);
 }
 
 bool DeferredFences::holdsRing(
-    std::span<const Pending> pending,
-    const DeferredFence& fence) noexcept
-{
+    std::span<const Pending> pending, const DeferredFence& fence) noexcept {
     for (const auto& entry : pending) {
         const auto& other = entry.fence;
         if (other.ownTimeline && other.contextId == fence.contextId &&
@@ -85,33 +67,26 @@ bool DeferredFences::holdsRing(
     return false;
 }
 
-void DeferredFences::reserveDefer()
-{
+void DeferredFences::reserveDefer() {
     /* The constructor made room for every command a queue can hold, so a
      * deferral can only add its ring. */
     ringEscapes_.reserve(ringEscapes_.size() + 1);
 }
 
-void DeferredFences::defer(
-    std::uint64_t requestId,
-    const protocol::GpuControlHeader& requestHeader,
-    std::vector<std::uint8_t> response,
-    const DeferredFence& fence,
-    Clock::time_point now)
-{
+void DeferredFences::defer(std::uint64_t requestId, const protocol::GpuControlHeader& requestHeader,
+    std::vector<std::uint8_t> response, const DeferredFence& fence, Clock::time_point now) {
     if (full())
         throw std::runtime_error("invalid deferred GPU fence");
     /* A ring that has stopped retiring has already been given the full
      * escape three times over and reported once. Keep polling the renderer
      * for it, so any retirement it does make revives the ring, but stop
      * buying it windows it has never used. */
-    const bool deadRing =
-        ringHasStoppedRetiring(escapesForRing(fence).consecutive);
+    const bool deadRing = ringHasStoppedRetiring(escapesForRing(fence).consecutive);
     if (pending_.empty())
         lastLook_ = now;
     gating_ += fence.queueIndependent() ? 0 : 1;
     deviceTimeline_ += fence.ownTimeline ? 0 : 1;
-    pending_.push_back(Pending {
+    pending_.push_back(Pending{
         .requestId = requestId,
         .response = std::move(response),
         .fence = fence,
@@ -124,13 +99,9 @@ void DeferredFences::defer(
     publish();
 }
 
-void DeferredFences::deferAnswered(
-    std::uint64_t requestId,
-    const protocol::GpuControlHeader& requestHeader,
-    std::vector<std::uint8_t> response,
-    const DeferredFence& timeline,
-    Clock::time_point now)
-{
+void DeferredFences::deferAnswered(std::uint64_t requestId,
+    const protocol::GpuControlHeader& requestHeader, std::vector<std::uint8_t> response,
+    const DeferredFence& timeline, Clock::time_point now) {
     if (full())
         throw std::runtime_error("invalid deferred GPU fence");
     if (pending_.empty())
@@ -140,7 +111,7 @@ void DeferredFences::deferAnswered(
     fence.venus = false;
     gating_ += fence.queueIndependent() ? 0 : 1;
     deviceTimeline_ += fence.ownTimeline ? 0 : 1;
-    pending_.push_back(Pending {
+    pending_.push_back(Pending{
         .requestId = requestId,
         .response = std::move(response),
         .fence = fence,
@@ -153,8 +124,7 @@ void DeferredFences::deferAnswered(
     publish();
 }
 
-void DeferredFences::forgetContext(std::uint32_t contextId)
-{
+void DeferredFences::forgetContext(std::uint32_t contextId) {
     /* A fence on the device's timeline that stays held ahead of the next one
      * of this context's. */
     bool deviceTimelineAhead = false;
@@ -175,43 +145,34 @@ void DeferredFences::forgetContext(std::uint32_t contextId)
         }
         return true;
     });
-    std::erase_if(ringEscapes_, [contextId](const RingEscapes& escapes) {
-        return escapes.contextId == contextId;
-    });
+    std::erase_if(ringEscapes_,
+        [contextId](const RingEscapes& escapes) { return escapes.contextId == contextId; });
     orderingRelaxed_ = std::any_of(
-        pending_.begin(), pending_.end(), [](const Pending& pending) {
-            return pending.relaxing;
-        });
+        pending_.begin(), pending_.end(), [](const Pending& pending) { return pending.relaxing; });
     if (completed != 0) {
         if (figures_ != nullptr) {
-            figures_->noteRetirement(
-                uml::platform::GraphicsRetirement::contextGone, completed);
+            figures_->noteRetirement(uml::platform::GraphicsRetirement::contextGone, completed);
         }
         publish();
         busyPolls_ = 0;
-        std::fprintf(
-            stderr,
+        std::fprintf(stderr,
             "GPU context %u destroyed with %zu fences pending: completing "
             "them without the renderer\n",
-            contextId,
-            completed);
+            contextId, completed);
     }
 }
 
-std::size_t DeferredFences::completeAll()
-{
+std::size_t DeferredFences::completeAll() {
     const auto completed = completeIf([](Pending&, std::span<const Pending>) { return true; });
     ringEscapes_.clear();
     orderingRelaxed_ = false;
     busyPolls_ = 0;
     if (completed != 0) {
         if (figures_ != nullptr) {
-            figures_->noteRetirement(
-                uml::platform::GraphicsRetirement::gateClosed, completed);
+            figures_->noteRetirement(uml::platform::GraphicsRetirement::gateClosed, completed);
         }
         publish();
-        std::fprintf(
-            stderr,
+        std::fprintf(stderr,
             "GPU request gate closed with %zu fences pending and the host's "
             "GPU kept from the guest: completing them without the "
             "renderer\n",
@@ -220,14 +181,9 @@ std::size_t DeferredFences::completeAll()
     return completed;
 }
 
-bool DeferredFences::settle(
-    Pending& pending,
-    int status,
-    Clock::time_point now)
-{
+bool DeferredFences::settle(Pending& pending, int status, Clock::time_point now) {
     if (status == EBUSY) {
-        const auto action = classifyOverdueFence(
-            now, pending.deadline, pending.orderingReleased);
+        const auto action = classifyOverdueFence(now, pending.deadline, pending.orderingReleased);
         if (action == OverdueFenceAction::wait)
             return false;
         if (action == OverdueFenceAction::releaseOrdering) {
@@ -235,8 +191,7 @@ bool DeferredFences::settle(
             pending.relaxing = true;
             orderingRelaxed_ = true;
             if (figures_ != nullptr) {
-                figures_->noteRetirement(
-                    uml::platform::GraphicsRetirement::relaxed);
+                figures_->noteRetirement(uml::platform::GraphicsRetirement::relaxed);
             }
             reportOverdueFence(pending, "releasing queue ordering");
             pending.deadline = now + window_;
@@ -256,24 +211,20 @@ bool DeferredFences::settle(
     } else {
         auto& escapes = escapesForRing(pending.fence);
         if (ringHasStoppedRetiring(escapes.consecutive)) {
-            std::fprintf(
-                stderr,
+            std::fprintf(stderr,
                 "GPU ring retired a fence again: context=%u ring=%u: "
                 "the renderer is answering for it once more\n",
-                pending.fence.contextId,
-                pending.fence.ringIndex);
+                pending.fence.contextId, pending.fence.ringIndex);
         }
         escapes.consecutive = 0;
         if (figures_ != nullptr) {
-            figures_->noteRetirement(
-                uml::platform::GraphicsRetirement::signalled);
+            figures_->noteRetirement(uml::platform::GraphicsRetirement::signalled);
         }
     }
     return true;
 }
 
-void DeferredFences::complete(Pending& pending)
-{
+void DeferredFences::complete(Pending& pending) {
     if (completionCount_ == protocol::maximumVirtqueueSize)
         throw std::runtime_error("GPU fence completion overflow");
     gating_ -= pending.fence.queueIndependent() ? 0 : 1;
@@ -285,8 +236,7 @@ void DeferredFences::complete(Pending& pending)
     ++completionCount_;
 }
 
-bool DeferredFences::takeCompletion(Completion& completion)
-{
+bool DeferredFences::takeCompletion(Completion& completion) {
     if (!hasCompletion())
         return false;
     completion = std::move(completions_[completionHead_]);
@@ -295,8 +245,7 @@ bool DeferredFences::takeCompletion(Completion& completion)
     return true;
 }
 
-void DeferredFences::clear() noexcept
-{
+void DeferredFences::clear() noexcept {
     pending_.clear();
     Completion discarded;
     while (takeCompletion(discarded)) {
@@ -311,8 +260,7 @@ void DeferredFences::clear() noexcept
     publish();
 }
 
-void DeferredFences::publish() const noexcept
-{
+void DeferredFences::publish() const noexcept {
     if (figures_ == nullptr)
         return;
     if (pending_.empty()) {
@@ -320,24 +268,18 @@ void DeferredFences::publish() const noexcept
         return;
     }
     const auto& oldest = pending_.front();
-    figures_->noteFences(static_cast<std::uint32_t>(pending_.size()),
-        oldest.sinceNs, oldest.fence.contextId, oldest.fence.ringIndex,
-        oldest.commandType, oldest.polls);
+    figures_->noteFences(static_cast<std::uint32_t>(pending_.size()), oldest.sinceNs,
+        oldest.fence.contextId, oldest.fence.ringIndex, oldest.commandType, oldest.polls);
 }
 
-DeferredFences::RingEscapes& DeferredFences::escapesForRing(
-    const DeferredFence& fence)
-{
+DeferredFences::RingEscapes& DeferredFences::escapesForRing(const DeferredFence& fence) {
     const auto existing = std::find_if(
-        ringEscapes_.begin(),
-        ringEscapes_.end(),
-        [&fence](const RingEscapes& escapes) {
-            return escapes.contextId == fence.contextId &&
-                escapes.ringIndex == fence.ringIndex;
+        ringEscapes_.begin(), ringEscapes_.end(), [&fence](const RingEscapes& escapes) {
+            return escapes.contextId == fence.contextId && escapes.ringIndex == fence.ringIndex;
         });
     if (existing != ringEscapes_.end())
         return *existing;
-    ringEscapes_.push_back(RingEscapes {
+    ringEscapes_.push_back(RingEscapes{
         .contextId = fence.contextId,
         .ringIndex = fence.ringIndex,
     });
@@ -346,44 +288,27 @@ DeferredFences::RingEscapes& DeferredFences::escapesForRing(
 
 /* One line per transition, never per poll: this shares the guest console and
  * heavy logging is itself able to end a run. */
-void DeferredFences::reportOverdueFence(
-    const Pending& pending,
-    const char* action) const noexcept
-{
-    std::fprintf(
-        stderr,
-        "GPU fence overdue: context=%u ring=%u command=0x%x: %s\n",
-        pending.fence.contextId,
-        pending.fence.ringIndex,
-        pending.commandType,
-        action);
+void DeferredFences::reportOverdueFence(const Pending& pending, const char* action) const noexcept {
+    std::fprintf(stderr, "GPU fence overdue: context=%u ring=%u command=0x%x: %s\n",
+        pending.fence.contextId, pending.fence.ringIndex, pending.commandType, action);
 }
 
 /* Said once, when the ring crosses from one stuck submission into not
  * retiring at all, and said in full: the pairs above name a fence, and a
  * reader counting them has no way to learn that the guest is now being told
  * work completed that the renderer never did. */
-void DeferredFences::reportRingStoppedRetiring(
-    const DeferredFence& fence) const noexcept
-{
-    std::fprintf(
-        stderr,
+void DeferredFences::reportRingStoppedRetiring(const DeferredFence& fence) const noexcept {
+    std::fprintf(stderr,
         "GPU ring stopped retiring: context=%u ring=%u completed %u fences "
         "in a row without the renderer. The renderer is not answering for "
         "this ring, so results the guest reads back from it cannot be "
         "trusted; later fences on it complete immediately and are not "
         "reported again\n",
-        fence.contextId,
-        fence.ringIndex,
-        maximumRingEscapes);
+        fence.contextId, fence.ringIndex, maximumRingEscapes);
 }
 
-void addFenceTimer(int queue)
-{
-    if (!changeFenceTimer(
-            queue,
-            EV_ADD | EV_DISABLE | EV_DISPATCH,
-            fencePollSchedule.front())) {
+void addFenceTimer(int queue) {
+    if (!changeFenceTimer(queue, EV_ADD | EV_DISABLE | EV_DISPATCH, fencePollSchedule.front())) {
         throw std::runtime_error("adding GPU fence timer failed");
     }
 }
@@ -391,46 +316,36 @@ void addFenceTimer(int queue)
 #if UML_GPU_DEVICE_TESTING
 namespace {
 
-std::mutex& fenceTimerObserversMutex()
-{
+std::mutex& fenceTimerObserversMutex() {
     static std::mutex mutex;
     return mutex;
 }
 
-std::vector<std::pair<int, std::function<void(std::intptr_t)>>>&
-    fenceTimerObservers()
-{
-    static std::vector<std::pair<int, std::function<void(std::intptr_t)>>>
-        observers;
+std::vector<std::pair<int, std::function<void(std::intptr_t)>>>& fenceTimerObservers() {
+    static std::vector<std::pair<int, std::function<void(std::intptr_t)>>> observers;
     return observers;
 }
 
 } // namespace
 
-void observeFenceTimer(
-    int queue, std::function<void(std::intptr_t)> observer)
-{
-    const std::lock_guard lock {fenceTimerObserversMutex()};
+void observeFenceTimer(int queue, std::function<void(std::intptr_t)> observer) {
+    const std::lock_guard lock{fenceTimerObserversMutex()};
     auto& observers = fenceTimerObservers();
-    std::erase_if(observers, [queue](const auto& entry) {
-        return entry.first == queue;
-    });
+    std::erase_if(observers, [queue](const auto& entry) { return entry.first == queue; });
     if (observer)
         observers.emplace_back(queue, std::move(observer));
 }
 #endif
 
-void armFenceTimer(int queue, std::intptr_t microseconds)
-{
+void armFenceTimer(int queue, std::intptr_t microseconds) {
     /* Adding an existing knote modifies it and restarts its interval. */
-    if (!changeFenceTimer(
-            queue, EV_ADD | EV_ENABLE | EV_DISPATCH, microseconds)) {
+    if (!changeFenceTimer(queue, EV_ADD | EV_ENABLE | EV_DISPATCH, microseconds)) {
         throw std::runtime_error("arming GPU fence timer failed");
     }
 #if UML_GPU_DEVICE_TESTING
     std::function<void(std::intptr_t)> observer;
     {
-        const std::lock_guard lock {fenceTimerObserversMutex()};
+        const std::lock_guard lock{fenceTimerObserversMutex()};
         for (const auto& entry : fenceTimerObservers()) {
             if (entry.first == queue)
                 observer = entry.second;
@@ -441,8 +356,7 @@ void armFenceTimer(int queue, std::intptr_t microseconds)
 #endif
 }
 
-void cancelFenceTimer(int queue) noexcept
-{
+void cancelFenceTimer(int queue) noexcept {
     (void)changeFenceTimer(queue, EV_DISABLE, fencePollSchedule.front());
 }
 

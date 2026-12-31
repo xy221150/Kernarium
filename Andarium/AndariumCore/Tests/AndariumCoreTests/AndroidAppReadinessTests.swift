@@ -33,7 +33,9 @@ private final class AnswerShell {
             AndroidAppReadiness.homeCommand: GuestShellOutput(text: home, exitCode: 0),
         ]
         if let setup { answers[AndroidAppReadiness.setupCommand] = GuestShellOutput(text: setup + "\n", exitCode: 0) }
-        if let resumed { answers[AndroidAppReadiness.resumedCommand] = GuestShellOutput(text: resumed + "\n", exitCode: 0) }
+        if let resumed {
+            answers[AndroidAppReadiness.resumedCommand] = GuestShellOutput(text: resumed + "\n", exitCode: 0)
+        }
     }
 
     func set(_ command: String, _ output: GuestShellOutput?) { answers[command] = output }
@@ -192,11 +194,17 @@ private final class Script: @unchecked Sendable {
     var slept: [Duration] { lock.withLock { sleeps } }
     func next() -> AndroidAppReadiness.State { lock.withLock { states.isEmpty ? .notYet : states.removeFirst() } }
     func now() -> Duration { lock.withLock { clock } }
-    func sleep(_ interval: Duration) { lock.withLock { clock += interval; sleeps.append(interval) } }
+    func sleep(_ interval: Duration) {
+        lock.withLock {
+            clock += interval; sleeps.append(interval)
+        }
+    }
 }
 
 struct AndroidAppReadinessWaitTests {
-    private func run(_ states: [AndroidAppReadiness.State], limit: Duration = .seconds(30)) async -> (AndroidAppReadiness.Outcome, [Duration]) {
+    private func run(_ states: [AndroidAppReadiness.State], limit: Duration = .seconds(30)) async -> (
+        AndroidAppReadiness.Outcome, [Duration]
+    ) {
         let script = Script(states)
         let outcome = await AndroidAppReadiness.wait(
             check: { script.next() }, now: { script.now() }, sleep: { script.sleep($0) }, limit: limit)

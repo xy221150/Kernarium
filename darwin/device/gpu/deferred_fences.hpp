@@ -23,21 +23,20 @@ namespace uml::gpu {
 /* The renderer fence a deferred control command completes behind: the ring
  * that queued it and the host cookie the renderer retires. */
 struct DeferredFence {
-    std::uint32_t contextId {};
-    std::uint32_t ringIndex {};
-    std::uint64_t cookie {};
+    std::uint32_t contextId{};
+    std::uint32_t ringIndex{};
+    std::uint64_t cookie{};
     /* The command carried the ring-index flag, so the wire completes the
      * fence on its context's own timeline, in order only with that ring's
      * other fences. Without the flag the fence is on the device's timeline,
      * which the wire answers in order across every context. */
-    bool ownTimeline {};
+    bool ownTimeline{};
     /* The context is a Venus one. */
-    bool venus {};
+    bool venus{};
 
     /* Whether the fence orders nothing but its own ring's later fences, and
      * no command that follows it in the queue needs it retired first. */
-    [[nodiscard]] bool queueIndependent() const noexcept
-    {
+    [[nodiscard]] bool queueIndependent() const noexcept {
         return ownTimeline && !venus;
     }
 };
@@ -45,8 +44,7 @@ struct DeferredFence {
 /* The intervals of the device's poll, in microseconds: the first, and what
  * each poll that finds the held fences busy waits next. The last is the
  * longest a retired fence waits for the poll that completes it. */
-inline constexpr std::array<std::intptr_t, 5> fencePollSchedule {
-    100, 200, 400, 800, 1000};
+inline constexpr std::array<std::intptr_t, 5> fencePollSchedule{100, 200, 400, 800, 1000};
 
 /* When the poll timer is due, as the device last programmed it. The kernel
  * restarts a timer that is armed again, so asking for a look sooner must not
@@ -63,29 +61,25 @@ public:
      * not, and a thread that is descheduled between the two costs the
      * request for an earlier look at most the interval. */
     template <typename Program>
-    void arm(
-        Clock::time_point now,
-        std::intptr_t microseconds,
-        Program&& program)
-    {
+    void arm(Clock::time_point now, std::intptr_t microseconds, Program&& program) {
         deadline_ = now + std::chrono::microseconds(microseconds);
         program(microseconds);
     }
 
     /* A tick was delivered, or the timer was cancelled. */
-    void disarmed() noexcept { deadline_.reset(); }
+    void disarmed() noexcept {
+        deadline_.reset();
+    }
 
     /* Whether the timer must be armed again for the held fences to be looked
      * at within the first interval of `now`: it is not armed, or it is due
      * later than that. A tick that is due sooner, or already due, stays. */
-    [[nodiscard]] bool needsBringingForward(Clock::time_point now) const noexcept
-    {
+    [[nodiscard]] bool needsBringingForward(Clock::time_point now) const noexcept {
         return !deadline_ ||
             *deadline_ > now + std::chrono::microseconds(fencePollSchedule.front());
     }
 
-    [[nodiscard]] std::optional<Clock::time_point> deadline() const noexcept
-    {
+    [[nodiscard]] std::optional<Clock::time_point> deadline() const noexcept {
         return deadline_;
     }
 
@@ -117,7 +111,7 @@ public:
     static constexpr auto maximumFenceWait = std::chrono::seconds(15);
 
     struct Completion {
-        std::uint64_t requestId {};
+        std::uint64_t requestId{};
         std::vector<std::uint8_t> response;
     };
 
@@ -127,14 +121,12 @@ public:
 
     /* Keeps `figures` up to date with the oldest held fence and with what
      * happens to each (platform/graphics_wait_figures.hpp). */
-    void publishTo(uml::platform::GraphicsWaitFigures* figures) noexcept
-    {
+    void publishTo(uml::platform::GraphicsWaitFigures* figures) noexcept {
         figures_ = figures;
     }
 
     /* No command is waiting on the renderer. */
-    [[nodiscard]] bool empty() const noexcept
-    {
+    [[nodiscard]] bool empty() const noexcept {
         return pending_.empty();
     }
 
@@ -145,8 +137,7 @@ public:
     /* A held fence has spent its first window, so queue ordering no longer
      * holds later commands back. It lasts as long as that fence is held: once
      * it completes, the commands behind it are ordered again. */
-    [[nodiscard]] bool orderingRelaxed() const noexcept
-    {
+    [[nodiscard]] bool orderingRelaxed() const noexcept {
         return orderingRelaxed_;
     }
 
@@ -154,12 +145,13 @@ public:
      * running ahead of it. A Virgl fence on its context's own timeline does
      * not: the guest waits for it itself, and what a later command takes
      * from the same resources is ordered by the renderer. */
-    [[nodiscard]] bool gatesQueue() const noexcept { return gating_ != 0; }
+    [[nodiscard]] bool gatesQueue() const noexcept {
+        return gating_ != 0;
+    }
 
     /* Some held fence is on the device's timeline, so the wire answers a
      * fence on that timeline only after it. */
-    [[nodiscard]] bool holdsDeviceTimeline() const noexcept
-    {
+    [[nodiscard]] bool holdsDeviceTimeline() const noexcept {
         return deviceTimeline_ != 0;
     }
 
@@ -183,24 +175,16 @@ public:
      * that may defer; it throws bad_alloc with nothing changed. */
     void reserveDefer();
 
-    void defer(
-        std::uint64_t requestId,
-        const protocol::GpuControlHeader& requestHeader,
-        std::vector<std::uint8_t> response,
-        const DeferredFence& fence,
-        Clock::time_point now);
+    void defer(std::uint64_t requestId, const protocol::GpuControlHeader& requestHeader,
+        std::vector<std::uint8_t> response, const DeferredFence& fence, Clock::time_point now);
 
     /* Holds the finished answer to a fenced command behind the older fences
      * on its timeline (holdsFenceOn): a command that fails has no renderer
      * fence of its own, and its answer completes the older ones for the
      * guest. The answer is delivered once every older fence on the timeline
      * has been, without asking the renderer. Allocates nothing. */
-    void deferAnswered(
-        std::uint64_t requestId,
-        const protocol::GpuControlHeader& requestHeader,
-        std::vector<std::uint8_t> response,
-        const DeferredFence& timeline,
-        Clock::time_point now);
+    void deferAnswered(std::uint64_t requestId, const protocol::GpuControlHeader& requestHeader,
+        std::vector<std::uint8_t> response, const DeferredFence& timeline, Clock::time_point now);
 
     /* The guest destroyed this context. */
     void forgetContext(std::uint32_t contextId);
@@ -213,17 +197,15 @@ public:
     /* Calls poll(contextId) once for each context with a held command that
      * waits for the renderer. An answered one waits for no renderer, and may
      * belong to the device's own context, which has no fences to poll. */
-    template <typename Poll>
-    void forEachContext(Poll&& poll) const
-    {
+    template <typename Poll> void forEachContext(Poll&& poll) const {
         for (std::size_t index = 0; index < pending_.size(); ++index) {
             if (pending_[index].answered)
                 continue;
             const auto contextId = pending_[index].fence.contextId;
             bool seen = false;
             for (std::size_t earlier = 0; earlier < index && !seen; ++earlier) {
-                seen = !pending_[earlier].answered &&
-                    pending_[earlier].fence.contextId == contextId;
+                seen =
+                    !pending_[earlier].answered && pending_[earlier].fence.contextId == contextId;
             }
             if (!seen)
                 poll(contextId);
@@ -235,16 +217,13 @@ public:
      * held. The device looks before it runs a command if one is due, so a
      * fence that is ready does not wait behind the command's encoding for a
      * tick that the command delays. */
-    [[nodiscard]] bool lookDue(Clock::time_point now) const noexcept
-    {
+    [[nodiscard]] bool lookDue(Clock::time_point now) const noexcept {
         return !pending_.empty() &&
-            now - lastLook_ >=
-            std::chrono::microseconds(fencePollSchedule.front());
+            now - lastLook_ >= std::chrono::microseconds(fencePollSchedule.front());
     }
 
     /* A completion is waiting for the transport to take it. */
-    [[nodiscard]] bool hasCompletion() const noexcept
-    {
+    [[nodiscard]] bool hasCompletion() const noexcept {
         return completionCount_ != 0;
     }
 
@@ -262,8 +241,7 @@ public:
      * fence on the device's timeline is not asked about while an earlier one
      * is held, and is not overdue for the time it waits behind it. */
     template <typename Status>
-    bool retire(Clock::time_point now, Status&& status, bool backOff = true)
-    {
+    bool retire(Clock::time_point now, Status&& status, bool backOff = true) {
         lastLook_ = now;
         bool deviceTimelineBusy = false;
         bool relaxed = false;
@@ -298,7 +276,9 @@ public:
 
     /* Starts the poll's intervals over from the first: the guest handed the
      * host more work, which a fence may be waiting for. */
-    void restartBackoff() noexcept { busyPolls_ = 0; }
+    void restartBackoff() noexcept {
+        busyPolls_ = 0;
+    }
 
     /* How long the poll timer waits before the next look at the held fences.
      * A fence usually retires within a fraction of a millisecond, so a poll
@@ -306,8 +286,7 @@ public:
      * doubles the wait up to a millisecond, which is the most any retirement
      * is delayed. A new held command, any command that hands the host work,
      * a retirement and a forgotten context start over at 100 us. */
-    [[nodiscard]] std::intptr_t nextPollMicroseconds() const noexcept
-    {
+    [[nodiscard]] std::intptr_t nextPollMicroseconds() const noexcept {
         return fencePollSchedule[busyPolls_];
     }
 
@@ -316,36 +295,36 @@ public:
 
 private:
     struct Pending {
-        std::uint64_t requestId {};
+        std::uint64_t requestId{};
         std::vector<std::uint8_t> response;
         DeferredFence fence;
         Clock::time_point deadline;
         /* The held command's type, which an overdue report names. */
-        std::uint32_t commandType {};
+        std::uint32_t commandType{};
         /* Whether this fence has already spent its ordering-release window.
          * Connection-wide relaxation is a consequence of some fence escaping,
          * not evidence that this one has had its second chance. */
-        bool orderingReleased {};
+        bool orderingReleased{};
         /* This fence is the one that released queue ordering, which lasts as
          * long as it is held. */
-        bool relaxing {};
+        bool relaxing{};
         /* The command was answered already (deferAnswered): it has no
          * renderer fence, and only waits for the older ones on its
          * timeline. */
-        bool answered {};
+        bool answered{};
         /* For the figures: when it was held, on their clock, and how often
          * it has been looked at. */
-        std::uint64_t sinceNs {};
-        std::uint32_t polls {};
+        std::uint64_t sinceNs{};
+        std::uint32_t polls{};
     };
 
     /* How many fences in a row this ring has completed without the renderer.
      * A ring is few per connection: one per Venus guest queue, and one for
      * every Virgl context. */
     struct RingEscapes {
-        std::uint32_t contextId {};
-        std::uint32_t ringIndex {};
-        unsigned consecutive {};
+        std::uint32_t contextId{};
+        std::uint32_t ringIndex{};
+        unsigned consecutive{};
     };
 
     /* Keep the older fences still held in a contiguous prefix. A batch of
@@ -374,43 +353,37 @@ private:
         return completed;
     }
 
-    [[nodiscard]] bool settle(
-        Pending& pending,
-        int status,
-        Clock::time_point now);
+    [[nodiscard]] bool settle(Pending& pending, int status, Clock::time_point now);
     void complete(Pending& pending);
     [[nodiscard]] static bool holdsRing(
-        std::span<const Pending> pending,
-        const DeferredFence& fence) noexcept;
+        std::span<const Pending> pending, const DeferredFence& fence) noexcept;
     /* The figures' oldest held fence, after the queue changed or was looked
      * at. */
     void publish() const noexcept;
     [[nodiscard]] RingEscapes& escapesForRing(const DeferredFence& fence);
-    void reportOverdueFence(
-        const Pending& pending,
-        const char* action) const noexcept;
+    void reportOverdueFence(const Pending& pending, const char* action) const noexcept;
     void reportRingStoppedRetiring(const DeferredFence& fence) const noexcept;
 
-    uml::platform::GraphicsWaitFigures* figures_ {};
+    uml::platform::GraphicsWaitFigures* figures_{};
     std::vector<Pending> pending_;
     /* Fixed slots so taking a reply never shifts the rest of a batch. */
     std::vector<Completion> completions_;
-    std::size_t completionHead_ {};
-    std::size_t completionCount_ {};
+    std::size_t completionHead_{};
+    std::size_t completionCount_{};
     std::vector<RingEscapes> ringEscapes_;
-    Clock::duration window_ {maximumFenceWait};
+    Clock::duration window_{maximumFenceWait};
     /* Some held fence has released queue ordering (Pending::relaxing). */
-    bool orderingRelaxed_ {};
+    bool orderingRelaxed_{};
     /* The held fences that are not queueIndependent(), and those on the
      * device's timeline. */
-    std::size_t gating_ {};
-    std::size_t deviceTimeline_ {};
+    std::size_t gating_{};
+    std::size_t deviceTimeline_{};
     /* The polls in a row that found every held fence busy, from the last
      * time the interval started over; an index into fencePollSchedule. */
-    std::size_t busyPolls_ {};
+    std::size_t busyPolls_{};
     /* When the held fences were last looked at, or the first of them was
      * held. */
-    Clock::time_point lastLook_ {};
+    Clock::time_point lastLook_{};
 };
 
 /* The device's poll for held fences and renderer work: a timer on the
@@ -428,12 +401,10 @@ inline constexpr std::uintptr_t fenceTimerIdentifier = 1;
 /* Test builds: `observer(microseconds)` runs for every arming of the fence
  * timer on `queue`, whichever code arms it. An empty observer removes the
  * queue's. */
-void observeFenceTimer(
-    int queue, std::function<void(std::intptr_t)> observer);
+void observeFenceTimer(int queue, std::function<void(std::intptr_t)> observer);
 #endif
 void addFenceTimer(int queue);
-void armFenceTimer(
-    int queue, std::intptr_t microseconds = fencePollSchedule.front());
+void armFenceTimer(int queue, std::intptr_t microseconds = fencePollSchedule.front());
 void cancelFenceTimer(int queue) noexcept;
 
 } // namespace uml::gpu
