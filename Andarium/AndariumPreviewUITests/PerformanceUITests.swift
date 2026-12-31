@@ -14,22 +14,6 @@ final class PerformanceUITests: XCTestCase {
     }
 
     @MainActor
-    func testGamePresetChangesOnlyTheDraftUntilSave() throws {
-        let app = launch("system-edit")
-        let preset = app.buttons["game-preset"]
-        XCTAssertTrue(preset.waitForExistence(timeout: 30))
-        let processor = app.descendants(matching: .any).matching(identifier: "ruler").element(boundBy: 0)
-        let save = app.buttons["Save"]
-        XCTAssertFalse(save.isEnabled)
-        preset.tap()
-        XCTAssertEqual(try XCTUnwrap(processor.value as? String).filter(\.isNumber), "4")
-        XCTAssertFalse(preset.isEnabled)
-        XCTAssertTrue(save.isEnabled)
-        app.buttons["Cancel"].tap()
-        XCTAssertTrue(preset.waitForNonExistence(timeout: 10))
-    }
-
-    @MainActor
     private func launch(_ screen: String, _ arguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = previewTestLanguage + ["-screen", screen] + arguments

@@ -121,39 +121,6 @@ struct FormatsTests {
 }
 
 struct MemoryPolicyTests {
-    @Test func gamePresetAccountsForLiveCameraAndKeepsOtherSettings() throws {
-        let memory = MemoryPolicy(
-            maximumsMiB: [4096], defaultsMiB: [3072],
-            graphicsMiB: { mib, _ in 4096 - mib }, cameraReserveMiB: { _ in 256 })
-        let device = host(memory, processors: 8)
-        let guest = Guest(cores: 8, memoryMiB: 4032, capacityGiB: 32, pendingCapacityGiB: 64, camera: true)
-        var expected = guest
-        expected.cores = 4
-        expected.memoryMiB = 3072
-        #expect(guest.gamePreset(on: device, cameraLive: false) == expected)
-        expected.memoryMiB = 2816
-        let live = try #require(guest.gamePreset(on: device, cameraLive: true))
-        #expect(live == expected)
-        #expect(live.gamePreset(on: device, cameraLive: true) == live)
-        #expect(guest.cores == 8 && guest.memoryMiB == 4032)
-    }
-
-    @Test func gamePresetUsesAdmittedSizesAndDoesNotTradeMemoryForAnUnchangedPool() {
-        let guest = Guest(cores: 1, memoryMiB: 1536, capacityGiB: 16)
-        func preset(_ policy: MemoryPolicy) -> Guest? {
-            guest.gamePreset(on: host(policy, processors: 2), cameraLive: true)
-        }
-        #expect(preset(MemoryPolicy(maximumsMiB: [0])) == nil)
-        #expect(preset(MemoryPolicy(maximumsMiB: [1280, 0]))?.cores == 1)
-        #expect(preset(MemoryPolicy(maximumsMiB: [1280, 0]))?.memoryMiB == 1280)
-        let small = MemoryPolicy(
-            maximumsMiB: [3072, 2048], defaultsMiB: [2048, 1920],
-            graphicsMiB: { mib, _ in mib > 1792 ? 352 : 512 })
-        #expect(preset(small)?.cores == 2)
-        #expect(preset(small)?.memoryMiB == 1792)
-        #expect(preset(small.withCameraReserve { $0 }) == nil)
-    }
-
     /// A host whose memory limit lets the bound fall as vCPUs are added: 1.5 GiB
     /// at four.
     let limited = MemoryPolicy(maximumsMiB: [2048, 1920, 1728, 1536])

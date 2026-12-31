@@ -227,36 +227,6 @@ public struct Guest: Equatable, Codable, Sendable {
         )
     }
 
-    /// Keep the engine's per-CPU memory down and leave room for textures.
-    /// Among sizes up to the runtime default, take the largest that leaves
-    /// the graphics target, or the largest with the best pool we can get.
-    public func gamePreset(on host: HostDevice, cameraLive: Bool) -> Guest? {
-        let policy = host.memory
-        for count in (1...min(4, host.processorCount)).reversed() {
-            let ceiling = policy.clamped(policy.defaultMemoryMiB(vCPUs: count), vCPUs: count)
-            var best = 0
-            var size: Int?
-            for mib in policy.stops(vCPUs: count).reversed() where mib <= ceiling {
-                guard let pool = policy.graphicsMemoryMiB(forMemory: mib, vCPUs: count, cameraLive: cameraLive) else {
-                    size = mib
-                    break
-                }
-                if pool > best {
-                    best = pool
-                    size = mib
-                }
-                if pool >= Limits.minimumDefaultGraphicsMemoryMiB { break }
-            }
-            if let size {
-                var guest = self
-                guest.cores = count
-                guest.memoryMiB = size
-                return guest
-            }
-        }
-        return nil
-    }
-
     /// The processor ruler's choice. Each added vCPU holds more of the
     /// process's memory, so raising the count takes memory above the new
     /// bound down to it; lowering the count leaves memory as it is.
