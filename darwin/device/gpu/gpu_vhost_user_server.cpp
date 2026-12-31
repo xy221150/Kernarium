@@ -368,6 +368,7 @@ public:
         /* Fences held already have the poll timer running. */
         const bool pollRunning = !fences_.empty();
 
+        trimOnResume();
         auto result = [&] {
             const auto subject = callSubject(request);
             const ScopedGraphicsCall call(waitFiguresOfGpu(),
@@ -735,6 +736,7 @@ public:
      * command that came from the guest. */
     void runHeldWork() override
     {
+        trimOnResume();
         const auto destroyed = [this] {
             const ScopedGraphicsCall call(
                 waitFiguresOfGpu(), GraphicsActivity::replay);
@@ -816,6 +818,9 @@ public:
             gpu_.quiesceRenderer(
                 std::chrono::ceil<std::chrono::milliseconds>(deadline - now));
         armIdleTrimTimer();
+        if (idleTrimTimer_ == IdleTrimTimer::armed ||
+            idleTrimTimer_ == IdleTrimTimer::checkOnResume)
+            idleTrimTimer_ = settled ? IdleTrimTimer::checkOnResume : IdleTrimTimer::armed;
         return settled;
     }
 
@@ -1001,6 +1006,8 @@ public:
         pollDeadline_.disarmed();
         fences_.clear();
         gpu_.reset();
+        if (idleTrimTimer_ != IdleTrimTimer::off)
+            idleTrimTimer_ = IdleTrimTimer::armed;
         released_.clear();
         heldFirstParked_.clear();
         configChangePending_ = false;
@@ -1087,15 +1094,9 @@ public:
         }
         if (idleTrimTimerReady) {
             /* A one-shot timer is gone once it has fired. */
-            idleTrimTimerArmed_ = false;
-            {
-                const ScopedGraphicsCall call(
-                    waitFiguresOfGpu(), GraphicsActivity::idleTrim);
-                gpu_.trimIdleContexts();
-            }
-            /* What a trim gives back reaches the pool's figure without
-             * passing the ledger, so the memory report reads it again. */
-            armMemoryTick(false);
+            if (idleTrimTimer_ != IdleTrimTimer::served)
+                trimIdleContexts();
+            idleTrimTimer_ = IdleTrimTimer::off;
             armIdleTrimTimer();
         }
         if (!fenceTimerReady)
@@ -1418,6 +1419,27 @@ private:
             static_cast<std::uint32_t>(protocol::GpuCommand::umlGetMemory);
     }
 
+    void trimIdleContexts() noexcept {
+        const ScopedGraphicsCall call(waitFiguresOfGpu(), GraphicsActivity::idleTrim);
+        gpu_.trimIdleContexts();
+        /* A trim can change the pool's figure without passing the ledger. */
+        armMemoryTick(false);
+    }
+
+    /* The gate wake can replay requests before the next poll sees the
+     * idle timer. Give a due trim one turn before those allocations, only
+     * near the pool's ceiling. Both paths run inside an open gate entry.
+     * Leave the one-shot in the queue to schedule the next deadline. */
+    void trimOnResume() noexcept {
+        if (idleTrimTimer_ != IdleTrimTimer::checkOnResume)
+            return;
+        idleTrimTimer_ = IdleTrimTimer::armed;
+        if (gpu_.shouldTrimOnResume()) {
+            trimIdleContexts();
+            idleTrimTimer_ = IdleTrimTimer::served;
+        }
+    }
+
     /* Arms the timer that trims the guest contexts that have gone quiet, for
      * the earliest moment one could be, unless it is armed already: a timer
      * that fires early only finds nothing due and arms the next. Trimming is a
@@ -1425,7 +1447,7 @@ private:
      * costs the trim and nothing else. */
     void armIdleTrimTimer() noexcept
     {
-        if (idleTrimTimerArmed_)
+        if (idleTrimTimer_ != IdleTrimTimer::off)
             return;
         const auto delay = gpu_.nextIdleTrimDelay();
         if (!delay)
@@ -1450,7 +1472,8 @@ private:
             result = ::kevent(
                 eventQueue_.get(), &change, 1, nullptr, 0, nullptr);
         } while (result < 0 && errno == EINTR);
-        idleTrimTimerArmed_ = result == 0;
+        if (result == 0)
+            idleTrimTimer_ = IdleTrimTimer::armed;
     }
 
     /* The transport's own translation: a range that one mapped region holds
@@ -1598,7 +1621,8 @@ private:
      * memory. */
     std::unordered_set<std::uint32_t> released_;
     std::atomic_bool memoryTickArmed_ {};
-    bool idleTrimTimerArmed_ {};
+    enum class IdleTrimTimer { off, armed, checkOnResume, served };
+    IdleTrimTimer idleTrimTimer_{IdleTrimTimer::off};
     UniqueDescriptor eventQueue_;
     DeferredFences fences_;
     /* When the fence poll timer is due, as this thread last programmed it. */

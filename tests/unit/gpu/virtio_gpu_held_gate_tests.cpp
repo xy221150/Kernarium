@@ -18,6 +18,7 @@
 // the guest's requests, and the debug log of what the gate held
 // (`UML_GPU_HELD_REQUEST_LOG`).
 #include "held_gate_support.hpp"
+#include "memory_pressure.hpp"
 
 #include <algorithm>
 #include <array>
@@ -474,6 +475,51 @@ void theIdleTrimWaitsForTheGate()
     });
 }
 
+/* An idle trim due during the hold can release memory before the first
+ * allocation on return. The renderer changes its due time while held to
+ * exercise that decision independently of when the kernel delivers the timer.
+ * Mutants: always replay first, trim on every return, or trim per command. */
+void aDueTrimPrecedesAllocationsOnlyNearTheCeiling() {
+    const auto check = [](bool parked, bool due, bool tight) {
+        const HeldSetup setup{
+            .renderer =
+                [tight](FenceHoldingRenderer& renderer) {
+                    renderer.setCreationsSucceed(true);
+                    renderer.setIdleTrimDelay(std::chrono::hours{1});
+                    renderer.offerDeviceMemory(
+                        true, (1ULL << 30) - MemoryPressure::margin - (tight ? 0 : 1));
+                },
+        };
+        withClosedGate(
+            [&](Held& held) {
+                const auto reads = held.renderer.deviceMemoryReads();
+                if (due)
+                    held.renderer.setIdleTrimDelay(std::chrono::microseconds::zero());
+                (void)send(held,
+                    parked ? resourceCreate3d(heldContextId, 11, pipeBuffer, virglBindCustom)
+                           : resourceCreate3d(heldContextId, 11));
+                (void)send(held, resourceCreate3d(heldContextId, 12));
+                requireAnsweredWithoutTheGpu(held, parked ? 1 : 2, "the hold ran an allocation");
+                require(held.renderer.deviceMemoryReads() == reads, "the hold read the GPU budget");
+                held.gate.release();
+                awaitCondition([&] {
+                    const auto events = held.events();
+                    return !events.empty() && events.back() == "createResource3d 12";
+                });
+                settle(held.socket);
+                Events expected{"createResource3d 11", "createResource3d 12"};
+                if (due && tight)
+                    expected.insert(expected.begin(), "idleTrim");
+                require(held.events() == expected, "wrong idle trim order on return");
+            },
+            setup);
+    };
+    check(false, true, true);
+    check(true, true, true);
+    check(false, true, false);
+    check(false, false, true);
+}
+
 /* The poll of the host's fences is the same: the host retires a fence after
  * the gate closed, and nothing is polled for it until the gate opens. The
  * fence the guest was owed was answered by the closing, without the renderer
@@ -863,7 +909,7 @@ int main(int argc, char** argv)
         std::string name;
         std::function<void()> run;
     };
-    const std::vector<Case> cases {
+    const std::vector<Case> cases{
         {"answers-empty-fenced-submit", anEmptyFencedSubmitIsAnsweredWhileHeld},
         {"answers-sync-only-fenced-submit", aSyncOnlyFencedSubmitIsAnsweredWhileHeld},
         {"answers-teardown", aTeardownIsAnsweredWhileHeld},
@@ -878,6 +924,7 @@ int main(int argc, char** argv)
         {"stopped-cursor-ring", aStoppedCursorRingLeavesTheControlRingsParkedRequestAlone},
         {"end-with-parked", aGuestThatEndsWithRequestsParkedIsAnsweredOnce},
         {"idle-trim-waits", theIdleTrimWaitsForTheGate},
+        {"idle-trim-before-resumed-allocation", aDueTrimPrecedesAllocationsOnlyNearTheCeiling},
         {"answered-virgl-fence-idle-trim", anAnsweredVirglFenceDoesNotHoldTheIdleTrimBack},
         {"answered-venus-fence-idle-trim", anAnsweredVenusFenceDoesNotHoldTheIdleTrimBack},
         {"fence-poll-waits", theFencePollWaitsForTheGate},

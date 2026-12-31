@@ -2069,7 +2069,7 @@ VirtioGpuDevice::HeldAnswer VirtioGpuDevice::processHeld(std::span<const std::ui
             heldFigures_.boundReached = true;
         return waits;
     }
-    const auto effect = heldEffect(request, header, ahead);
+    auto effect = heldEffect(request, header, ahead);
     if (!effect)
         return waits;
     /* The view of the numbers the kept commands made and ended is released
@@ -2220,6 +2220,12 @@ bool VirtioGpuDevice::rendererHasWaitingQueries() noexcept {
 std::optional<std::chrono::steady_clock::duration>
 VirtioGpuDevice::nextIdleTrimDelay() const noexcept {
     return UML_GPU_RENDERER.nextIdleTrimDelay();
+}
+
+bool VirtioGpuDevice::shouldTrimOnResume() const noexcept {
+    const auto delay = nextIdleTrimDelay();
+    return delay && *delay <= std::chrono::steady_clock::duration::zero() &&
+        memoryReading().nearCeiling();
 }
 
 void VirtioGpuDevice::trimIdleContexts() noexcept {

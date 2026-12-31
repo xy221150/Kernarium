@@ -221,8 +221,8 @@ public:
     }
     /* The device offers a memory budget, as a renderer with one does, and
      * counts how many times it read it. */
-    void offerDeviceMemory(bool offer)
-    {
+    void offerDeviceMemory(bool offer, std::uint64_t usage = 1ULL << 20) {
+        deviceMemoryUsage_.store(usage, std::memory_order_release);
         offersDeviceMemory_.store(offer, std::memory_order_release);
     }
     [[nodiscard]] unsigned deviceMemoryReads() const
@@ -249,9 +249,9 @@ public:
         if (!offersDeviceMemory_.load(std::memory_order_acquire))
             return std::nullopt;
         deviceMemoryReads_.fetch_add(1, std::memory_order_acq_rel);
-        return VirglRenderer::DeviceMemory {
+        return VirglRenderer::DeviceMemory{
             .budgetBytes = 1ULL << 30,
-            .usageBytes = 1ULL << 20,
+            .usageBytes = deviceMemoryUsage_.load(std::memory_order_acquire),
             .ceilingBytes = 1ULL << 30,
         };
     }
@@ -629,6 +629,7 @@ public:
     void trimIdleContexts() noexcept override
     {
         touch();
+        record("idleTrim");
         trims_.fetch_add(1, std::memory_order_acq_rel);
         if (idle_) {
             const auto now = Clock::now();
@@ -774,6 +775,7 @@ private:
     std::atomic_uint vulkanIdleReports_ {};
     mutable std::atomic_uint calls_ {};
     mutable std::atomic_uint deviceMemoryReads_ {};
+    std::atomic<std::uint64_t> deviceMemoryUsage_{};
     std::atomic_bool creationsSucceed_ {};
     std::atomic_bool offersDeviceMemory_ {};
     mutable std::mutex transferMutex_;

@@ -27,7 +27,9 @@ it is closed the device calls nothing of the renderer or the display:
   answered immediately without the renderer so none remain owed while closed;
   an in-flight job may then return wrong readback or compute data or lose a
   cached layer until redrawn, while host memory stays safe. The device's own
-  timers wait for the gate (or for discard on guest shutdown).
+  timers wait for the gate (or for discard on guest shutdown). After a settled
+  hold, an overdue idle trim runs before resumed requests when GPU usage is
+  near the pool's allocation ceiling.
 - **Waiters:** while closed, `RequestGate::waiters` (read via `read_gpu_waiters`)
   names guest processes blocked on parked requests so the application can
   freeze them until the gate opens.

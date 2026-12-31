@@ -325,6 +325,7 @@ public:
      * idle, and the call to make when that time has passed. */
     [[nodiscard]] std::optional<std::chrono::steady_clock::duration>
     nextIdleTrimDelay() const noexcept;
+    [[nodiscard]] bool shouldTrimOnResume() const noexcept;
     void trimIdleContexts() noexcept;
     /* Every held fence has been answered without the renderer, so the idle
      * trim stops waiting for them (VirglRenderer::noteFencesAnswered). */

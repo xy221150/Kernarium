@@ -56,6 +56,7 @@ public:
         std::uint64_t refusals {};
         /* C, the usage the pool refuses above; B when 0. */
         std::uint64_t ceilingBytes {};
+        [[nodiscard]] bool nearCeiling() const noexcept;
     };
 
     /* What a reply reports. */

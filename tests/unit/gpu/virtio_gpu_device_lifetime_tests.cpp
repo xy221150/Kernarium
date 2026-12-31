@@ -3206,6 +3206,33 @@ void rendererBackingAttachIsRetryableAfterAllocationFailure() {
     requireOk(device, request);
 }
 
+void aHeldUploadAllocatesItsSnapshotOnce() {
+    // Compare the first command of two empty spools so the deque, command and
+    // reply allocations cancel out. Only the upload needs a backing snapshot.
+    const auto allocations = [](bool upload) {
+        std::array<std::uint8_t, 16384> memory{};
+        FakeGpuDependencies dependencies;
+        VirtioGpuDevice device{dependencies, noGuestReads, guestMemoryAt0x1000(memory)};
+        requireOk(device, requestBytes(createContext(1)));
+        requireOk(device, requestBytes(create3d(2, 64, 64)));
+        requireOk(device, attachBackingRequest(2, memory.size()));
+        auto submit = newRequest<protocol::GpuSubmit3d>(GpuCommand::submit3d);
+        submit.header.contextId = 1;
+        auto transfer = newRequest<protocol::GpuTransferHost3d>(GpuCommand::transferToHost3d);
+        transfer.header.contextId = 1;
+        transfer.resourceId = 2;
+        transfer.box = {.width = 64, .height = 64, .depth = 1};
+        const auto request = upload ? requestBytes(transfer) : requestBytes(submit);
+        ::uml::testing::begin_allocation_count();
+        const auto answer =
+            device.processHeld(request, false, false, sizeof(protocol::GpuControlHeader));
+        const auto count = ::uml::testing::end_allocation_count();
+        require(answer.answered && device.hasSpooledWork());
+        return count;
+    };
+    require(allocations(true) == allocations(false) + 1, "the spool copied the upload snapshot");
+}
+
 void backingRangesAndAttachStateAreValidated() {
     std::array<std::uint8_t, 64> guestMemory{};
     unsigned mapperCalls = 0;
@@ -4950,6 +4977,7 @@ int main() {
     destructionEndsWhenAHeldTeardownGivesUpOrNeverEnds();
     resetIsPristineAndAllocationRetryIsAtomic();
     rendererBackingAttachIsRetryableAfterAllocationFailure();
+    aHeldUploadAllocatesItsSnapshotOnce();
     backingRangesAndAttachStateAreValidated();
     failedTransferDoesNotPartiallyCommitPixels();
     softwareTransferStagingLivesOnlyWithSoftwareResources();

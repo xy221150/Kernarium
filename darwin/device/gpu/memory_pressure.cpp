@@ -22,15 +22,16 @@ void MemoryPressure::unsubscribe() noexcept
     *this = {};
 }
 
-bool MemoryPressure::step(
-    Clock::time_point now, const Reading& reading) noexcept
-{
+bool MemoryPressure::Reading::nearCeiling() const noexcept {
     /* Compared as "usage >= C - margin" so that no sum can overflow. */
-    const std::uint64_t ceiling = reading.ceilingBytes != 0
-        ? std::min(reading.ceilingBytes, reading.budgetBytes)
-        : reading.budgetBytes;
+    const std::uint64_t ceiling =
+        ceilingBytes != 0 ? std::min(ceilingBytes, budgetBytes) : budgetBytes;
     const std::uint64_t threshold = ceiling - std::min(ceiling, margin);
-    high_ = reading.budgetBytes != 0 && reading.usageBytes >= threshold;
+    return budgetBytes != 0 && usageBytes >= threshold;
+}
+
+bool MemoryPressure::step(Clock::time_point now, const Reading& reading) noexcept {
+    high_ = reading.nearCeiling();
 
     bool changed = false;
     if (high_) {
