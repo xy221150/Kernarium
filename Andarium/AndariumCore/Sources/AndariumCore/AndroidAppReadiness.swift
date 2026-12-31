@@ -43,35 +43,43 @@ public enum AndroidAppReadiness {
     /// One look: the boot is complete, the internal storage is up, a home
     /// activity resolves, the first-run setup of the foreground user is done
     /// (`1`; `0` is unfinished and says so), and that home activity has
-    /// resumed. Every question has to be asked and answered: a command that
-    /// cannot be asked, fails, or answers anything else is "not yet".
+    /// resumed. A failed command or any other answer means "not yet".
+    /// A lost connection ends this look and the caller can poll again.
     ///
     /// The home activity's first resume is Android's own start being over (an
     /// activity started before it is pushed behind it). For a caller that need
     /// not wait for it (`homeReached`: the start is over, or was not the
     /// caller's), another app in front is the normal state of a running
     /// Android: that look is not made, and every other question still is.
-    public static func check(
-        shell: any GuestShell, storageReady: () async -> Bool?, homeReached: Bool = false
-    ) async -> State {
-        guard let boot = try? await shell.run(bootCompletedCommand, limit: .seconds(5)), boot.exitCode == 0,
-              boot.text.trimmingCharacters(in: .whitespacesAndNewlines) == "1"
-        else { return .notYet }
-        guard await storageReady() == true else { return .notYet }
-        guard let home = try? await shell.run(homeCommand, limit: .seconds(5)), home.exitCode == 0,
-              let homePackage = homePackage(in: home.text)
-        else { return .notYet }
-        guard let setup = try? await shell.run(setupCommand, limit: .seconds(5)), setup.exitCode == 0 else { return .notYet }
-        switch setup.text.trimmingCharacters(in: .whitespacesAndNewlines) {
-        case "1": break
-        case "0": return .setupUnfinished
-        default: return .notYet
+    public static func check(session: AdbSession, homeReached: Bool = false) throws -> State {
+        // Authenticate once per look. Each command still has its own stream,
+        // exit status and running-time limit. The next look gets a fresh session.
+        try session.run { connection in
+            func run(_ command: String, limit: Duration = .seconds(5)) throws -> ShellResult {
+                session.watchdog.arm(idle: limit, overall: limit)
+                return try connection.runShell(command)
+            }
+
+            let boot = try run(bootCompletedCommand)
+            guard boot.exitCode == 0, boot.text.trimmingCharacters(in: .whitespacesAndNewlines) == "1" else {
+                return .notYet
+            }
+            let storage = try run(InternalStorage.command, limit: .seconds(15))
+            guard InternalStorage.parse(storage) == true else { return .notYet }
+            let home = try run(homeCommand)
+            guard home.exitCode == 0, let homePackage = homePackage(in: home.text) else { return .notYet }
+            let setup = try run(setupCommand)
+            guard setup.exitCode == 0 else { return .notYet }
+            switch setup.text.trimmingCharacters(in: .whitespacesAndNewlines) {
+            case "1": break
+            case "0": return .setupUnfinished
+            default: return .notYet
+            }
+            if homeReached { return .ready }
+            let activities = try run(resumedCommand, limit: .seconds(10))
+            guard activities.exitCode == 0, resumed(homePackage, in: activities.text) else { return .notYet }
+            return .ready
         }
-        if homeReached { return .ready }
-        guard let activities = try? await shell.run(resumedCommand, limit: .seconds(10)), activities.exitCode == 0,
-              resumed(homePackage, in: activities.text)
-        else { return .notYet }
-        return .ready
     }
 
     /// The package of the home activity `cmd package resolve-activity --brief`

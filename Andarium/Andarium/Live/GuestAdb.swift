@@ -307,6 +307,18 @@ nonisolated struct AdbGuestOperations: Sendable {
         return InternalStorage.parse(result)
     }
 
+    /// A lost connection leaves the launch waiting for its next look at Android.
+    func androidAppReadiness(homeReached: Bool) async -> AndroidAppReadiness.State {
+        guard let identity else { return .notYet }
+        do {
+            return try await AdbOperationRunner.run(identity: identity, clock: clock, connector: connector) { session in
+                try AndroidAppReadiness.check(session: session, homeReached: homeReached)
+            }
+        } catch {
+            return .notYet
+        }
+    }
+
     /// Runs a command in the guest's shell and returns what it printed.
     /// `beforeSend` runs on the main actor once the guest is connected, and the
     /// command is not sent where it throws, or where the operation has ended.
