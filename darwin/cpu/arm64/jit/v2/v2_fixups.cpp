@@ -5,58 +5,55 @@ namespace uml::cpu::arm64::jit::v2 {
 
 namespace {
 
-struct Field final {
-	/* The bytes a displacement may reach below and above the word. */
-	std::int64_t lowest;
-	std::int64_t highest;
-	bool words;
+/* Each displacement is a signed byte count. Bias it by half the
+ * addressable span and test the range and alignment together. Branches
+ * require the low two bits to be zero. ADR encodes them in bits 30:29. */
+struct Encoding final {
+	std::uint32_t bias;
+	std::uint32_t displacement_mask;
+	std::uint32_t instruction_mask;
+	unsigned shift;
 };
 
-[[nodiscard]] constexpr Field field(FixupKind kind) noexcept
+[[nodiscard]] constexpr Encoding encoding(
+	unsigned bits, unsigned shift, bool address = false) noexcept
 {
-	switch (kind) {
-	case FixupKind::branch26:
-		return {-(std::int64_t{1} << 27), (std::int64_t{1} << 27) - 4, true};
-	case FixupKind::condition19:
-		return {-(std::int64_t{1} << 20), (std::int64_t{1} << 20) - 4, true};
-	case FixupKind::test14:
-		return {-(std::int64_t{1} << 15), (std::int64_t{1} << 15) - 4, true};
-	case FixupKind::address21:
-		return {-(std::int64_t{1} << 20), (std::int64_t{1} << 20) - 1, false};
-	}
-	return {0, -1, true};
+	const auto bias = 1U << (bits - 1U);
+	const auto mask = (1U << bits) - (address ? 1U : 4U);
+	return {bias, mask, ((mask >> 2U) << shift) | (address ? 3U << 29U : 0U), shift};
 }
 
-/* `word` with its displacement field replaced by `displacement`. */
+/* Indexed by FixupKind. The widths include the two low byte bits. */
+static_assert(static_cast<unsigned>(FixupKind::branch26) == 0 &&
+	      static_cast<unsigned>(FixupKind::condition19) == 1 &&
+	      static_cast<unsigned>(FixupKind::test14) == 2 &&
+	      static_cast<unsigned>(FixupKind::address21) == 3);
+constexpr std::array encodings{
+	encoding(28, 0), // B, BL
+	encoding(21, 5), // B.cond, CBZ, CBNZ
+	encoding(16, 5), // TBZ, TBNZ
+	encoding(21, 5, true), // ADR
+};
+
 [[nodiscard]] constexpr std::uint32_t patched(
 	FixupKind kind, std::uint32_t word, std::int64_t displacement) noexcept
 {
-	const auto units = static_cast<std::uint64_t>(displacement);
-	switch (kind) {
-	case FixupKind::branch26:
-		return (word & ~0x03ff'ffffU) |
-			static_cast<std::uint32_t>((units >> 2U) & 0x03ff'ffffU);
-	case FixupKind::condition19:
-		return (word & ~(0x7'ffffU << 5U)) |
-			static_cast<std::uint32_t>(((units >> 2U) & 0x7'ffffU) << 5U);
-	case FixupKind::test14:
-		return (word & ~(0x3fffU << 5U)) |
-			static_cast<std::uint32_t>(((units >> 2U) & 0x3fffU) << 5U);
-	case FixupKind::address21:
-		return (word & ~((3U << 29U) | (0x7'ffffU << 5U))) |
-			static_cast<std::uint32_t>((units & 3U) << 29U) |
-			static_cast<std::uint32_t>(((units >> 2U) & 0x7'ffffU) << 5U);
-	}
-	return word;
+	const auto &field = encodings[static_cast<std::size_t>(kind)];
+	const auto bits = static_cast<std::uint32_t>(displacement) & field.displacement_mask;
+	return (word & ~field.instruction_mask) | ((bits >> 2U) << field.shift) |
+		((bits & 3U) << 29U);
 }
 
 } // namespace
 
 bool fixup_reaches(FixupKind kind, std::int64_t displacement) noexcept
 {
-	const auto reach = field(kind);
-	return displacement >= reach.lowest && displacement <= reach.highest &&
-		(!reach.words || (displacement & 3) == 0);
+	const auto index = static_cast<std::size_t>(kind);
+	if (index >= encodings.size())
+		return false;
+	const auto &field = encodings[index];
+	const auto biased = static_cast<std::uint64_t>(displacement) + field.bias;
+	return (biased & ~std::uint64_t{field.displacement_mask}) == 0;
 }
 
 bool FixupTable::add(Fixup fixup) noexcept
@@ -70,27 +67,22 @@ bool FixupTable::add(Fixup fixup) noexcept
 bool FixupTable::resolve(std::span<std::uint32_t> words, std::uint64_t code,
 			 std::uint64_t thunk) const noexcept
 {
-	const auto displacement = [&](const Fixup &fixup, std::int64_t &out) {
-		if (fixup.word >= words.size() ||
-		    (!fixup.external && fixup.target >= words.size()))
-			return false;
-		const std::uint64_t site = code + std::uint64_t{fixup.word} * 4U;
-		const std::uint64_t target = fixup.external
-			? thunk + fixup.target
-			: code + std::uint64_t{fixup.target} * 4U;
-		out = static_cast<std::int64_t>(target - site);
-		return fixup_reaches(fixup.kind, out);
+	const auto thunk_offset = thunk - code;
+	const auto distance = [&](const Fixup &fixup) {
+		const auto target = fixup.external
+			? thunk_offset + fixup.target
+			: std::uint64_t{fixup.target} * 4U;
+		return static_cast<std::int64_t>(target - std::uint64_t{fixup.word} * 4U);
 	};
-	for (std::size_t index = 0; index < count_; ++index) {
-		std::int64_t ignored = 0;
-		if (!displacement(fixups_[index], ignored))
+	for (const auto &fixup : fixups()) {
+		if (fixup.word >= words.size() ||
+		    (!fixup.external && fixup.target >= words.size()) ||
+		    !fixup_reaches(fixup.kind, distance(fixup)))
 			return false;
 	}
-	for (std::size_t index = 0; index < count_; ++index) {
-		const auto &fixup = fixups_[index];
-		std::int64_t value = 0;
-		(void)displacement(fixup, value);
-		words[fixup.word] = patched(fixup.kind, words[fixup.word], value);
+	for (const auto &fixup : fixups()) {
+		auto &word = words[fixup.word];
+		word = patched(fixup.kind, word, distance(fixup));
 	}
 	return true;
 }

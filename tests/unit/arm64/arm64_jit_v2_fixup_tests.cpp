@@ -160,6 +160,32 @@ void a_unit_that_misses_one_fixup_is_refused_whole()
 	require(again == original);
 }
 
+void reinstalling_a_unit_replaces_the_entire_displacement()
+{
+	/* Reuse the same words for different slab addresses. In particular,
+	 * the two low bits of a backwards ADR must be independent of its sign. */
+	FixupTable table;
+	require(table.add({.word = 0, .kind = FixupKind::branch26, .external = true}));
+	require(table.add({.word = 1, .kind = FixupKind::address21, .external = true}));
+	require(table.add({.word = 2, .kind = FixupKind::test14, .target = 0}));
+	const std::uint64_t code = 0x1'8000'0000ULL;
+	std::array words{b_word, adr_word | 7U, tbz_word | 3U};
+	for (const auto distance : {-4, 4, 0, -8}) {
+		for (unsigned low = 0; low < 4; ++low) {
+			table.retarget(1, low);
+			require(table.resolve(words, code, code + distance));
+			require(decoded_branch26(words[0]) == distance);
+			require(decoded_address21(words[1]) == distance - 4 + std::int64_t{low});
+			require((words[1] & 0x9f00'001fU) == (adr_word | 7U));
+			require(decoded_test14(words[2]) == -8);
+		}
+	}
+	const auto valid = words;
+	require(table.add({.word = 0, .kind = static_cast<FixupKind>(255)}));
+	require(!table.resolve(words, code, code + 64));
+	require(words == valid);
+}
+
 void the_table_holds_its_stated_capacity()
 {
 	static_assert(v2::fixup_capacity == 64U * 4U);
@@ -324,6 +350,7 @@ int main()
 	arm64_jit_emitter_test::constant_materialization_uses_inversion_only_when_shorter();
 	each_form_reaches_exactly_its_range();
 	a_unit_that_misses_one_fixup_is_refused_whole();
+	reinstalling_a_unit_replaces_the_entire_displacement();
 	the_table_holds_its_stated_capacity();
 	a_unit_reaches_the_thunks_of_its_slab_only();
 	the_arena_cuts_slabs_and_writes_a_thunk_copy_in_each();
