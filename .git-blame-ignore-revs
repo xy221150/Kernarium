@@ -26,3 +26,6 @@ b9a0529f9fb72f7816bcbc2aa835b57f45dec74f
 
 # Format the updated JIT, AOT, display and runtime sources and tests
 ba3ec932a2ddabb09672305fe6c36664f8d3eb07
+
+# Format the updated Andarium launch, GPU and JIT files
+13bb73da1fa622c988cff926a815e796f5b6dcbc
