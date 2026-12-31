@@ -32,14 +32,53 @@ public enum AndroidAppReadiness {
     public static let pollInterval = Duration.milliseconds(400)
     public static let limit = Duration.seconds(30)
 
-    static let bootCompletedCommand = "getprop sys.boot_completed"
-    static let homeCommand =
-        "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME"
+    // One shell up to the point where the host must validate the Home package.
+    // Output a line at each successful step so the watchdog can time the next.
+    static let homeCommand = """
+        boot=$(getprop sys.boot_completed) && [ "$boot" = 1 ] || exit 1
+        echo boot
+        storage=$(\(InternalStorage.command)) && [ "$storage" = ready ] || exit 1
+        echo storage
+        cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME
+        """
     /// The first-run setup, for the user who is in the foreground (the shell's
     /// own default is the system user).
     static let setupCommand = "settings --user current get secure user_setup_complete"
-    /// Android's activity manager, whose resumed activity names what is in front.
-    static let resumedCommand = "dumpsys activity activities"
+    /// Only a completed setup on a cold start needs the activity manager's report.
+    static let setupAndResumeCommand = """
+        setup=$(\(setupCommand)) || exit 1
+        case "$setup" in
+            0) echo 0 ;;
+            1) echo 1; dumpsys activity activities ;;
+            *) exit 1 ;;
+        esac
+        """
+
+    /// The first command in either shell gets five seconds. Each completed
+    /// check starts the next one's own deadline, even across packet boundaries.
+    struct Progress {
+        static let homePrefix = "boot\nstorage\n"
+        static let home = Progress(pending: [("boot\n", .seconds(15)), (homePrefix, .seconds(5))])
+        static let setupAndResume = Progress(pending: [("1\n", .seconds(10))])
+
+        private var prefix = Data()
+        private var pending: ArraySlice<(String, Duration)>
+
+        private init(pending: ArraySlice<(String, Duration)>) {
+            self.pending = pending
+        }
+
+        mutating func nextLimit(after bytes: Data) -> Duration? {
+            guard let last = pending.last else { return nil }
+            prefix.append(bytes.prefix(last.0.utf8.count - prefix.count))
+            var limit: Duration?
+            while let (marker, next) = pending.first, prefix.starts(with: marker.utf8) {
+                pending.removeFirst()
+                limit = next
+            }
+            return limit
+        }
+    }
 
     /// One look: the boot is complete, the internal storage is up, a home
     /// activity resolves, the first-run setup of the foreground user is done
@@ -53,33 +92,36 @@ public enum AndroidAppReadiness {
     /// caller's), another app in front is the normal state of a running
     /// Android: that look is not made, and every other question still is.
     public static func check(session: AdbSession, homeReached: Bool = false) throws -> State {
-        // Authenticate once per look. Each command still has its own stream,
-        // exit status and running-time limit. The next look gets a fresh session.
         try session.run { connection in
-            func run(_ command: String, limit: Duration = .seconds(5)) throws -> ShellResult {
-                session.watchdog.arm(idle: limit, overall: limit)
-                return try connection.runShell(command)
+            func run(_ command: String, phases: Progress? = nil) throws -> ShellResult {
+                var progress = phases
+                session.watchdog.arm(idle: .seconds(5), overall: .seconds(5))
+                return try connection.runShell(
+                    command,
+                    onOutput: { bytes in
+                        if let limit = progress?.nextLimit(after: bytes) {
+                            session.watchdog.arm(idle: limit, overall: limit)
+                        }
+                    })
             }
 
-            let boot = try run(bootCompletedCommand)
-            guard boot.exitCode == 0, boot.text.trimmingCharacters(in: .whitespacesAndNewlines) == "1" else {
-                return .notYet
-            }
-            let storage = try run(InternalStorage.command, limit: .seconds(15))
-            guard InternalStorage.parse(storage) == true else { return .notYet }
-            let home = try run(homeCommand)
-            guard home.exitCode == 0, let homePackage = homePackage(in: home.text) else { return .notYet }
-            let setup = try run(setupCommand)
+            let home = try run(homeCommand, phases: .home)
+            guard home.exitCode == 0, home.stdout.starts(with: Progress.homePrefix.utf8),
+                let homePackage = homePackage(in: home.text)
+            else { return .notYet }
+            let setup =
+                homeReached
+                ? try run(setupCommand)
+                : try run(setupAndResumeCommand, phases: .setupAndResume)
             guard setup.exitCode == 0 else { return .notYet }
+            if !homeReached, setup.stdout.starts(with: "1\n".utf8) {
+                return resumed(homePackage, in: setup.text) ? .ready : .notYet
+            }
             switch setup.text.trimmingCharacters(in: .whitespacesAndNewlines) {
-            case "1": break
             case "0": return .setupUnfinished
+            case "1" where homeReached: return .ready
             default: return .notYet
             }
-            if homeReached { return .ready }
-            let activities = try run(resumedCommand, limit: .seconds(10))
-            guard activities.exitCode == 0, resumed(homePackage, in: activities.text) else { return .notYet }
-            return .ready
         }
     }
 
