@@ -343,7 +343,7 @@ work, and several image workloads were dominated by pair-vector transfers.
 
 | Attempt | Disposition and lesson |
 | --- | --- |
-| Check Android launch readiness over one ADB connection | Kept. Cold launches authenticate once per poll. Independent streams retain their exit status and timeout, and a disconnect restarts the checks on a fresh connection. |
+| Batch Android launch readiness checks on one ADB connection | Kept. Two shell streams per successful poll preserve host validation of the Home package. Progress markers keep each check's timeout, and a disconnect restarts the checks. |
 | Keep the native display out of App Nap | Accepted. Bimodal launch times on the macOS native display were App Nap: an occluded window or locked screen put every emulator thread in the background band. The display holds a latency-critical activity; record thread priorities with any host timing. |
 | Look for a launch regression in recent emulator, GPU, and release changes | Measured; none found. The apparent regression was App Nap stretching the platform work around Unity's own phases. |
 | One flat catalog index for the builder's per-instruction contract probe | Measured, not adopted. One open-addressed table made the probe a tenth faster, but translation is a small share of launch CPU, so the gain was inside launch noise. |
@@ -558,6 +558,8 @@ often a fast path is taken before assuming its cost is the thing to reduce.
 
 | Attempt | Disposition and lesson |
 | --- | --- |
+| Move a held Virgl upload into the replay queue | Kept. A const snapshot forced a copy on enqueue. One owned snapshot preserves the data when the guest reuses its pages. |
+| Check for overdue GPU trims before serving resumed work | Kept. Near the allocation ceiling, checking when a settled hold ends lets expired contexts release memory before new work renews their activity. |
 | Retire GPU fences in batches and return replies through fixed FIFO slots | Kept. Compact the surviving requests once, preserving timeline order even when a renderer query fails midway. |
 | Pick up a compatible scanout that arrives during drawable acquisition | Kept. A nonblocking recheck can show the latest texture and crop in the same pass while preserving pending layer changes. |
 | Detect a fast run following a slow scene before the display link's long window fills | Kept. Two consecutive samples of sustained demand reject a catch-up frame. Require confirmation before rearming the shortcut. |
@@ -852,6 +854,8 @@ Any guest code change previously emptied the executor's whole link context, tear
 
 | Attempt | Disposition and lesson |
 | --- | --- |
+| Reuse the executable prefix read during stale A64 block validation | Kept. Recompilation can rescan contiguous words from the current validation when mapping and code sequences stay stable. Failed reads and races supply no prefix. |
+| Evict a retired A64 unit before a live least-recently-used block | Kept. A constrained collision test avoided retranslations and a capacity reset. Only confirmed retirement qualifies, and cache budgets stay fixed. |
 | Deactivate only the link records whose guest bytes a changed range covers, and keep the epoch, the sites and the table entries; take the whole context apart when the history cannot name the change | Accepted. Testing link-record extents against ranged code-change history keeps trained sites and unaffected chains intact while falling back to a full wipe on whole-space flushes or history overflow. |
 | Index the active records by page, so a change walks the records of its pages | Accepted for the v2 JIT's units, together with the fetched page in the frame's holder word. While a code synchronization by a frame's holder named the whole space, ranged walks were too rare to matter; once it names pages, a process that makes code publishes one for nearly every line it flushes, and walking every unit for each was slower than the wipe it replaced. |
 | Bump the epoch and carry the surviving records into it | Not built. It resets every site's cells at every change, which the wipe does and which costs a miss per indirect branch; keeping the epoch costs the activation a load of the record. |
