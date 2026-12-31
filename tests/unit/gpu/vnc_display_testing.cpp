@@ -16,6 +16,7 @@ namespace uml::gpu::testing {
 namespace {
 
 std::atomic_bool failEventThreadStart {};
+std::atomic_bool failFallbackTextureAllocation {};
 std::atomic<std::uint16_t> failedPort {};
 
 std::mutex completionMutex;
@@ -73,6 +74,16 @@ void failNextReadbackCompletions(unsigned count) noexcept
 {
     std::lock_guard lock(completionMutex);
     completionsToFail = count;
+}
+
+void failNextFallbackTextureAllocation() noexcept
+{
+    failFallbackTextureAllocation.store(true, std::memory_order_relaxed);
+}
+
+bool consumeFallbackTextureAllocationFailure() noexcept
+{
+    return failFallbackTextureAllocation.exchange(false, std::memory_order_relaxed);
 }
 
 bool consumeReadbackFailure() noexcept

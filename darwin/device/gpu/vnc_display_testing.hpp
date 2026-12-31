@@ -34,6 +34,9 @@ void readbackCompletionCheckpoint() noexcept;
 void failNextReadbackCompletions(unsigned count) noexcept;
 [[nodiscard]] bool consumeReadbackFailure() noexcept;
 
+void failNextFallbackTextureAllocation() noexcept;
+[[nodiscard]] bool consumeFallbackTextureAllocationFailure() noexcept;
+
 /* The steps of a capture that a test watches, and holds, to meet a display's
  * stop at an exact point. Each is reported on the thread that takes it, to the
  * observer a test sets, which may block (a held step gives up by itself). */

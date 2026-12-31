@@ -197,7 +197,7 @@ public:
 
     /* A draw has been made (a tick that presented, or the display's own draw
      * when it has no link) for `frame`, the frame it claimed: `unavailable`
-     * says it found no drawable or render pass, which owes the frame another
+     * says it lacked an upload texture or drawable and owes the frame another
      * draw at the next ticks, up to the limits (the draws, and the time they
      * waited for a drawable: `drawableWaitSeconds`, the acquisition's own
      * time); a draw that shows the frame ends them. The limits are the

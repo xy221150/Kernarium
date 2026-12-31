@@ -31,11 +31,9 @@ struct PresentedGeometry final {
  * and for `captured` the pixels the capture owns. */
 using FrameCaptureCompletion = std::function<void(CaptureStatus, CaptureFrame)>;
 
-/* What a draw left owed. `unavailable`: the newest frame is owed and the view
- * had no drawable or render pass to draw it into (a transient failure), so it
- * is neither shown nor retired, and with no later frame nothing asks for it
- * again; a caller that paces its draws draws again. `done`: nothing is owed,
- * or the frame is shown or in flight, or it was retired. */
+/* A missing CPU upload texture or drawable leaves the newest frame owed
+ * (`unavailable`). A caller that paces its draws can retry the frame.
+ * A draw that owes no retry returns `done`. */
 enum class DrawResult : std::uint8_t {
     done,
     unavailable,

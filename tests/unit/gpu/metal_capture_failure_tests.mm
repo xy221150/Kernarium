@@ -13,6 +13,7 @@
 #include "vnc_display_testing.hpp"
 
 #import <Metal/Metal.h>
+#import <MetalKit/MetalKit.h>
 
 #include <chrono>
 #include <condition_variable>
@@ -91,6 +92,34 @@ template <typename Work> [[nodiscard]] std::string standardErrorOf(Work work) {
     return text;
 }
 
+/* The last picture of a static menu may be the only flush. A transient
+ * refusal of the upload texture must leave that picture available to retry. */
+void checkFallbackUpload(MetalPresentation& presentation, id<MTLDevice> device) {
+    MTKView* view = [[MTKView alloc] initWithFrame:CGRectMake(0, 0, width, height) device:device];
+    view.paused = YES;
+    presentation.framebuffer().fillSelfTestPattern();
+    presentation.publishCpuFrame();
+    const auto before = presentation.statistics();
+    uml::gpu::testing::failNextFallbackTextureAllocation();
+    const auto refused = presentation.draw((__bridge void*)view);
+    require(refused.result == uml::gpu::DrawResult::unavailable && refused.frame != 0 &&
+            refused.drawableWaitSeconds == 0.0,
+        "a failed upload drew a blank frame or lost the retry");
+    const auto retry = presentation.draw((__bridge void*)view);
+    if (retry.result == uml::gpu::DrawResult::unavailable) {
+        // An offscreen view may have no drawable even though the upload succeeded.
+        require(retry.frame == refused.frame && retry.drawableWaitSeconds > 0.0,
+            "the recovered upload did not reach the drawable request");
+        return;
+    }
+    require(presentation.settle(std::chrono::seconds(5)),
+        "the upload did not recover");
+    const auto after = presentation.statistics();
+    require(after.scanoutPasses == before.scanoutPasses + 1 &&
+            after.presentedFrames == before.presentedFrames + 1,
+        "a retry lost the CPU pixels or presented twice");
+}
+
 int run() {
     std::unique_ptr<MetalPresentation> presentation;
     try {
@@ -126,6 +155,7 @@ int run() {
         require(scanoutCapture(*presentation, took) == CaptureStatus::captured,
             "a capture after a failed one was not taken");
     }
+    checkFallbackUpload(*presentation, device);
     return 0;
 }
 

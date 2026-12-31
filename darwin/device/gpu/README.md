@@ -146,6 +146,10 @@ which the Venus renderer exports as a Metal texture, is created with the
 sampled usage added to the guest's, because Metal lets a shader read only a
 texture made with shader-read usage.
 
+If Metal cannot allocate a texture for a CPU frame, the display keeps the
+previous picture. The iOS display retries within the frame's existing draw
+budget. A guest clear still shows a blank frame.
+
 ## Leaving the process
 
 A process that ends with GPU work open stays in the host's kernel until that

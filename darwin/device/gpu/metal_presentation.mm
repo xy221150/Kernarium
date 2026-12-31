@@ -132,6 +132,10 @@ struct MetalPresentationState final : public std::enable_shared_from_this<MetalP
      * texture the pass samples as it does the 8-bit one. */
     [[nodiscard]] id<MTLTexture> makeFallbackTexture(std::uint32_t width, std::uint32_t height,
         FrameDepth depth = FrameDepth::eight) const noexcept {
+#if UML_GPU_VNC_STARTUP_TESTING
+        if (testing::consumeFallbackTextureAllocationFailure())
+            return nil;
+#endif
         MTLTextureDescriptor* descriptor = [MTLTextureDescriptor
             texture2DDescriptorWithPixelFormat:depth == FrameDepth::ten ? MTLPixelFormatRGB10A2Unorm
                                                                         : MTLPixelFormatBGRA8Unorm
@@ -441,7 +445,10 @@ struct MetalPresentationState final : public std::enable_shared_from_this<MetalP
                         sampling = framebufferSampling(contentWidth, contentHeight);
                         if (!slot.reserve())
                             return;
-                        source = uploadFramebufferLocked(tapCpuTexture[slot.index]);
+                        auto& texture = tapCpuTexture[slot.index];
+                        if (!uploadFramebufferLocked(texture))
+                            return;
+                        source = texture;
                         colour = latestCpuColour;
                     } else {
                         sampling = latestSampling;
@@ -1243,26 +1250,17 @@ struct MetalPresentationState final : public std::enable_shared_from_this<MetalP
             requestRedraw();
     }
 
-    /* The texture showing the framebuffer, freshly uploaded, or nil when
-     * there is nothing to upload. Called with presentationMutex held, which
-     * keeps the framebuffer at contentWidth by contentHeight. */
-    [[nodiscard]] id<MTLTexture> uploadFallbackLocked() noexcept {
-        return uploadFramebufferLocked(fallbackTexture);
-    }
-
-    /* The same into a texture of the caller's own. The window's draw has
-     * fallbackTexture, which one draw at a time reads; each frame of the
-     * mirror has a slot (tapCpuTexture) that nothing else writes while the
-     * GPU may still read it. */
-    [[nodiscard]] id<MTLTexture> uploadFramebufferLocked(
-        __strong id<MTLTexture>& texture) noexcept {
+    /* A clear succeeds with a nil texture. An allocation failure leaves the
+     * previous picture on screen. With presentationMutex held, the view
+     * uploads into fallbackTexture and the mirror into its own free slot. */
+    [[nodiscard]] bool uploadFramebufferLocked(__strong id<MTLTexture>& texture) noexcept {
         std::lock_guard framebufferLock(framebuffer);
         if (!framebuffer.hasStorage()) {
             /* Cleared: the pass's clear is the whole picture. The texture
              * goes with the storage, and the first draw after the next
              * write makes another. */
             texture = nil;
-            return nil;
+            return true;
         }
         const auto depth = framebuffer.depth();
         if (texture == nil || texture.width != framebuffer.width() ||
@@ -1279,14 +1277,14 @@ struct MetalPresentationState final : public std::enable_shared_from_this<MetalP
                                "fallback texture\n",
                         stderr);
                 }
-                return nil;
+                return false;
             }
         }
         [texture replaceRegion:MTLRegionMake2D(0, 0, framebuffer.width(), framebuffer.height())
                    mipmapLevel:0
                      withBytes:framebuffer.pixels().data()
                    bytesPerRow:framebuffer.rowBytes()];
-        return texture;
+        return true;
     }
 
     /* Display P3 as the system names it: the colour space a P3 frame's layer
@@ -1508,14 +1506,10 @@ struct MetalPresentationState final : public std::enable_shared_from_this<MetalP
             dispatch_async(dispatch_get_main_queue(), restore);
     }
 
-    /* Draws the newest frame into the next drawable of a view, or, with no
-     * view, of a layer that belongs to no window. It says when the frame is
-     * owed and the view had no drawable or render pass to draw it into
-     * (DrawResult::unavailable), the one case in which the frame is neither
-     * shown nor retired and nothing else will ask for it again, how long the
-     * request for the drawable took, and the frame it claimed. It asks for a
-     * drawable once, and not at all when the waits of earlier draws of that
-     * frame have used up its budget (`budget`). */
+    /* Draw the newest frame into the view or windowless layer. A missing
+     * upload texture or drawable leaves the frame owed. Report its generation
+     * and only the time spent asking for a drawable so the caller can retry
+     * within the frame's budget. */
     DrawOutcome draw(MTKView* view, CAMetalLayer* layer,
         const DrawableBudget& budget = DrawableBudget::unlimited()) noexcept {
         @autoreleasepool {
@@ -1577,7 +1571,10 @@ struct MetalPresentationState final : public std::enable_shared_from_this<MetalP
                      * alone, has no colour, and leaves the layer's tag as it
                      * is, so that it does not flip a wide display twice. */
                     if (useCpu) {
-                        sourceTexture = uploadFallbackLocked();
+                        if (!uploadFramebufferLocked(fallbackTexture))
+                            return DrawOutcome{
+                                DrawResult::unavailable, 0.0, presentationGeneration};
+                        sourceTexture = fallbackTexture;
                         if (sourceTexture != nil)
                             activeColour = latestCpuColour;
                     }
