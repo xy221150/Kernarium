@@ -285,6 +285,24 @@ void frames_and_the_longest_gap_across_a_checkpoint()
 	const auto first = uml::runtime::run_figures(true);
 	require((first.sources & RunFigures::frames) != 0 &&
 		first.longest_gap_ns == 0, "a guest that never flushed has no gap");
+	const auto session = platform::screenSession();
+	for (const double time : {0.0, 100.0, 100.020, 100.019, 100.020, 100.070})
+		platform::noteScreenPresentation(session, time);
+	const auto shown = uml::runtime::run_figures(false);
+	require(shown.shown == first.shown + 3 && shown.shown_gap_ns == 50'000'000 &&
+		shown.shown_20ms == first.shown_20ms + 2 &&
+		shown.shown_50ms == first.shown_50ms + 1 &&
+		shown.flushes == first.flushes,
+		"drawable gaps, thresholds or duplicate callbacks counted incorrectly");
+	platform::noteScreenPresentation(session, 100.086);
+	require(uml::runtime::run_figures(false).shown_gap_ns == 16'000'000,
+		"the gap across the checkpoint did not start at the last drawable");
+	const auto restart = uml::runtime::run_figures(true);
+	platform::noteScreenPresentation(session, 202.0);
+	platform::noteScreenPresentation(platform::screenSession(), 203.0);
+	const auto resumed = uml::runtime::run_figures(false);
+	require(resumed.shown == restart.shown + 1 && resumed.shown_gap_ns == 0,
+		"the new guest inherited an old drawable");
 	/* The flushes are timestamped ahead of the clock, so that the time
 	 * since the last one is not a gap yet. */
 	const auto at = [](std::uint64_t base, std::uint64_t milliseconds) {

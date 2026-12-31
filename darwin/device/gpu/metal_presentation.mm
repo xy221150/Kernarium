@@ -10,6 +10,7 @@
 #include "metal_scanout_shader.hpp"
 #include "onscreen_intervals.hpp"
 #include "platform/apple/dispatch_queue_wait.hpp"
+#include "platform/frame_figures.hpp"
 
 #if UML_GPU_VNC_STARTUP_TESTING
 #include "vnc_display_testing.hpp"
@@ -1722,10 +1723,14 @@ struct MetalPresentationState final : public std::enable_shared_from_this<MetalP
                 /* The device's Metal headers declare the drawable's presentation
                  * handler; the Simulator's do not. */
 #if TARGET_OS_IOS && !TARGET_OS_SIMULATOR
-                if (frameStatisticsInterval() > 0.0) {
-                    auto shown = shared_from_this();
+                const auto session = ::uml::platform::screenSession();
+                if (session || frameStatisticsInterval() > 0.0) {
+                    auto shown = frameStatisticsInterval() > 0.0 ? shared_from_this() : nullptr;
                     [drawable addPresentedHandler:^(id<MTLDrawable> presented) {
-                      shown->onscreen.note(presented.presentedTime);
+                      const double time = presented.presentedTime;
+                      ::uml::platform::noteScreenPresentation(session, time);
+                      if (shown)
+                          shown->onscreen.note(time);
                     }];
                 }
 #endif

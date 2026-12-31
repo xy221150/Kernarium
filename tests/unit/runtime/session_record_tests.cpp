@@ -1746,6 +1746,39 @@ void test_run_figures_in_a_row()
 	finish_session(path);
 }
 
+void test_screen_history()
+{
+	using F = uml::runtime::RunFigures;
+	uml::runtime::reset_session_record();
+	uml::runtime::set_memory_terms_reader(&fixed_terms);
+	uml::runtime::set_run_figures_reader(&scripted_figures);
+	F figures;
+	figures.sources = F::screen | F::jit_links;
+	figures.shown = 20;
+	figures.shown_20ms = 8;
+	figures.shown_50ms = 2;
+	figures.a64_capacity_recycles = 7;
+	script_set(figures);
+	const std::string path = temporary_record();
+	require(uml::runtime::begin_session_record(path, {}));
+	uml::runtime::end_session_record(SessionEnd::stopped, 0);
+	figures.shown += 96;
+	figures.shown_gap_ns = 53'500'000;
+	figures.shown_20ms += 12;
+	figures.shown_50ms += 1;
+	figures.a64_capacity_recycles += 3;
+	script_set(figures);
+	uml::runtime::checkpoint_session_memory();
+	const auto slot = slot_of(read_file(path));
+	const auto rows = history_rows(slot);
+	require(has(slot, "jitms shown shown-gap ge20 ge50 a64-recycles\n") &&
+		rows.size() == 2 && rows[0].size() == row_words + 5 &&
+		rows[1].size() == row_words + 5 &&
+		rows[0].back() == "-" && has(slot, " 96 53 12 1 3\n"),
+		"device history did not pair drawable gaps with A64 capacity recycles");
+	finish_session(path);
+}
+
 /* The slot says what full tables of links cost the AArch32 JIT since the
  * session began, from the product's reader too, and says nothing where the
  * reader has no such figure. */
@@ -3876,6 +3909,7 @@ int main(int argc, char **argv)
 		the_camera_slot_matches_the_golden_file(argv[3]);
 		test_memory_terms();
 		test_run_figures_in_a_row();
+		test_screen_history();
 		test_jit_link_line();
 		test_sound_line();
 		test_sound_line_written_at_the_change();

@@ -14,6 +14,7 @@
 #include "platform/x86_jit_figures.hpp"
 #include "vcpu_carrier_name.hpp"
 
+#include <TargetConditionals.h>
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
@@ -170,6 +171,13 @@ RunFigures run_figures(bool session_begins) noexcept
 	figures.sources |= RunFigures::frames;
 	figures.flushes = frames.flushes;
 	figures.longest_gap_ns = frames.longestGapNs;
+#if TARGET_OS_IOS && !TARGET_OS_SIMULATOR
+	figures.sources |= RunFigures::screen;
+#endif
+	figures.shown = frames.shown;
+	figures.shown_gap_ns = frames.shownGapNs;
+	figures.shown_20ms = frames.atLeast20Ms;
+	figures.shown_50ms = frames.atLeast50Ms;
 	if (const auto host = ::uml::platform::publishedHostState()) {
 		figures.sources |= RunFigures::host;
 		figures.thermal = static_cast<std::uint8_t>(host->thermal.level);
@@ -214,6 +222,7 @@ RunFigures run_figures(bool session_begins) noexcept
 	figures.sources |= RunFigures::jit_links;
 	figures.jit_unlinked_hits = jit.unlinkedHits;
 	figures.jit_link_recycles = jit.recycles;
+	figures.a64_capacity_recycles = jit.a64CapacityRecycles;
 	/* The totals are read with or without a run, so that the first reading
 	 * of a run differences from what was already there. */
 	const auto x86 = ::uml::platform::x86JitReading();

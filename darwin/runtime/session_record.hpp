@@ -88,8 +88,10 @@ namespace uml::runtime {
  * of the older history covers the memory_history_older_stride checkpoints it
  * stands for, so that nothing between two older rows goes unseen. A figure
  * whose source has nothing to say is "-". The reader runs at the checkpoint
- * alone: nothing runs per frame but the device's count of its flushes. The
- * reader also gives the slot's "jit-links unlinked-hits N recycles M" line:
+ * alone. On iOS devices the row also reports actual drawable presentations,
+ * their longest completed gap in milliseconds, counts of gaps at least 20
+ * and 50 ms, and A64 JIT capacity recycles. Display gaps can include idle
+ * time. The reader also gives the slot's "jit-links unlinked-hits N recycles M" line:
  * since the session began, the AArch32 JIT's warm entries into blocks that a
  * full table of direct links left unlinked, and the caches it recycled for
  * them (platform/jit_link_figures.hpp). Once the host's sound output or audio

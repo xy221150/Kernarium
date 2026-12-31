@@ -178,6 +178,11 @@ struct Interval final {
 	std::uint64_t frames{};
 	/* The longest gap between two flushes; the longest of the rows added. */
 	std::uint64_t gap_ns{};
+	std::uint64_t shown{};
+	std::uint64_t shown_gap_ns{};
+	std::uint64_t shown_20ms{};
+	std::uint64_t shown_50ms{};
+	std::uint64_t a64_recycles{};
 	std::uint64_t reliefs{};
 	std::uint64_t shed_accounts{};
 	std::uint64_t renewals{};
@@ -331,7 +336,8 @@ constexpr std::uint64_t thousands(std::uint64_t count) noexcept
  * segments the code pools gave up, and JITMS, the milliseconds of vCPU time in
  * making and placing; "-" without that JIT, or without a store to time. The
  * row of the older history sums its window. */
-Text &history_line(Text &text, const HistoryEntry &entry, bool older) noexcept
+Text &history_line(Text &text, const HistoryEntry &entry, bool older,
+	bool display) noexcept
 {
 	text.text("h ").number(entry.seconds)
 		.text(" ").number(static_cast<std::int64_t>(entry.footprint))
@@ -393,6 +399,14 @@ Text &history_line(Text &text, const HistoryEntry &entry, bool older) noexcept
 	figure(text, jit, thousands(run.jit_kept));
 	figure(text, has(RunFigures::x86_jit_time),
 		run.jit_timed_ns / nanoseconds_per_millisecond);
+	if (display) {
+		const bool screen = has(RunFigures::screen);
+		figure(text, screen, run.shown);
+		figure(text, screen, run.shown_gap_ns / nanoseconds_per_millisecond);
+		figure(text, screen, run.shown_20ms);
+		figure(text, screen, run.shown_50ms);
+		figure(text, has(RunFigures::jit_links), run.a64_recycles);
+	}
 	return text.text("\n");
 }
 
@@ -486,6 +500,18 @@ Interval interval_between(const RunFigures &now, const RunFigures &before,
 		interval.frames = delta(now.flushes, before.flushes);
 		interval.gap_ns = now.longest_gap_ns;
 	}
+	if (both(RunFigures::screen)) {
+		interval.known |= RunFigures::screen;
+		interval.shown = delta(now.shown, before.shown);
+		interval.shown_gap_ns = now.shown_gap_ns;
+		interval.shown_20ms = delta(now.shown_20ms, before.shown_20ms);
+		interval.shown_50ms = delta(now.shown_50ms, before.shown_50ms);
+	}
+	if (both(RunFigures::jit_links)) {
+		interval.known |= RunFigures::jit_links;
+		interval.a64_recycles = delta(now.a64_capacity_recycles,
+			before.a64_capacity_recycles);
+	}
 	if (both(RunFigures::cache)) {
 		interval.known |= RunFigures::cache;
 		interval.reliefs = delta(now.reliefs, before.reliefs);
@@ -549,6 +575,11 @@ void add(Interval &total, const Interval &part) noexcept
 	total.span_ms += part.span_ms;
 	total.frames += part.frames;
 	total.gap_ns = std::max(total.gap_ns, part.gap_ns);
+	total.shown += part.shown;
+	total.shown_gap_ns = std::max(total.shown_gap_ns, part.shown_gap_ns);
+	total.shown_20ms += part.shown_20ms;
+	total.shown_50ms += part.shown_50ms;
+	total.a64_recycles += part.a64_recycles;
 	total.reliefs += part.reliefs;
 	total.shed_accounts += part.shed_accounts;
 	total.renewals += part.renewals;
@@ -598,14 +629,15 @@ std::size_t collect_rows(Row (&rows)[history_rows]) noexcept
  * `room` bytes: a history that is too long loses its oldest rows, never its
  * newest. */
 std::size_t first_row_that_fits(const Row (&rows)[history_rows],
-	std::size_t count, std::size_t room) noexcept
+	std::size_t count, std::size_t room, bool display) noexcept
 {
 	std::size_t first = count;
 	std::size_t used = 0;
 	while (first > 0) {
-		char line[512];
+		char line[1024];
 		Text text{line, sizeof(line)};
-		history_line(text, *rows[first - 1].entry, rows[first - 1].older);
+		history_line(text, *rows[first - 1].entry, rows[first - 1].older,
+			display);
 		if (text.size() > room - used)
 			break;
 		used += text.size();
@@ -837,13 +869,17 @@ void write_memory_slot(int descriptor, bool beginning) noexcept
 			"cache heaps malloc other span frames gap thermal pressure "
 			"compressed internal reliefs shed renewals largest cpu vcpu "
 			"perf mhz energy underruns throttle/raise made placed evicted "
-			"wrapped lost kept jitms\n");
+			"wrapped lost kept jitms");
+		const bool display = (figures.sources & RunFigures::screen) != 0;
+		if (display)
+			text.text(" shown shown-gap ge20 ge50 a64-recycles");
+		text.text("\n");
 		Row rows[history_rows];
 		const std::size_t count = collect_rows(rows);
 		for (std::size_t n = first_row_that_fits(rows, count,
-			     sizeof(slot) - 1 - text.size());
+			     sizeof(slot) - 1 - text.size(), display);
 		     n < count; ++n)
-			history_line(text, *rows[n].entry, rows[n].older);
+			history_line(text, *rows[n].entry, rows[n].older, display);
 	}
 	const std::size_t used = text.size();
 	std::memset(slot + used, ' ', sizeof(slot) - 1 - used);

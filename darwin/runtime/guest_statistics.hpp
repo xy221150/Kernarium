@@ -118,12 +118,18 @@ struct RunFigures final {
 	/* Its engines' requests to the translated code store are timed. */
 	static constexpr std::uint32_t x86_jit_time = 1U << 12;
 	static constexpr std::uint32_t sound = 1U << 13;
+	static constexpr std::uint32_t screen = 1U << 14;
 	std::uint32_t sources{};
 
 	/* Scanout flushes since the process began (platform/frame_figures.hpp),
 	 * and the longest gap between two since the previous reading. */
 	std::uint64_t flushes{};
 	std::uint64_t longest_gap_ns{};
+	/* Actual drawable presentations on a device, independently of flushes. */
+	std::uint64_t shown{};
+	std::uint64_t shown_gap_ns{};
+	std::uint64_t shown_20ms{};
+	std::uint64_t shown_50ms{};
 	/* The stall watch's last observation (platform/host_state_figures.hpp):
 	 * the thermal state, 0 nominal to 3 critical, and the memory pressure
 	 * level, 0 normal to 2 critical. */
@@ -160,6 +166,7 @@ struct RunFigures final {
 	 * began (platform/jit_link_figures.hpp). */
 	std::uint64_t jit_unlinked_hits{};
 	std::uint64_t jit_link_recycles{};
+	std::uint64_t a64_capacity_recycles{};
 	/* What the x86-64 JIT has made, placed, dropped and kept since the
 	 * process began, and the CPU time of its store requests, in
 	 * nanoseconds; then
