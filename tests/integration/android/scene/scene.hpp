@@ -10,7 +10,11 @@
 
 namespace scene {
 
+#ifdef ANDARIUM_SCENE_LARGE_TEXTURE
+inline constexpr int side = 2048;
+#else
 inline constexpr int side = 256;
+#endif
 inline constexpr int instances = 98;
 using Pixels = std::array<std::uint32_t, side * side>;
 

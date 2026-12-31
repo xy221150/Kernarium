@@ -53,6 +53,25 @@ def screencap(generation=1) -> bytes:
 
 
 class SceneTests(unittest.TestCase):
+    def test_scene_memory_distinguishes_swap_from_compressed_storage(self):
+        self.assertNotIn("zramPhysicalKiB", scene.guest_memory(MEMINFO))
+        active = (
+            MEMINFO + "SwapTotal: 2048 kB\nSwapFree: 1024 kB\n"
+            "   ZRAM:   256K physical used for  1,024K in swap (2,048K total swap)\n"
+            "VmRSS:\t  75 kB\nVmHWM:\t  86 kB\nVmSwap:\t 0 kB\n"
+        )
+        memory = scene.guest_memory(active)
+        self.assertEqual(memory["swapUsedMiB"], 1)
+        self.assertEqual(memory["zramPhysicalKiB"], 256)
+        self.assertEqual(memory["zramSwapKiB"], 1024)
+        self.assertEqual(memory["VmHWM"], 86)
+        self.assertEqual(memory["VmSwap"], 0)
+        for bad in ("VmHWM: 75 kB\n", "ZRAM: 0K physical used for 0K in swap\n"):
+            with self.assertRaises(scene.SceneError):
+                scene.guest_memory(active + bad)
+        with self.assertRaises(scene.SceneError):
+            scene.guest_memory(active.replace("SwapFree: 1024", "SwapFree: 4096"))
+
     def test_distribution_retains_outliers_and_uploads(self):
         result = scene.timing("stale done 23 1\n" + LOG, TOKEN)
         self.assertEqual(result["durationUs"], 35_000_000)
@@ -281,6 +300,8 @@ class SceneTests(unittest.TestCase):
                         reply = "1234.000000001"
                     elif cmd[1].startswith("dumpsys"):
                         reply = "TOTAL PSS: 123 TOTAL RSS: 456"
+                    elif "/status" in cmd[1]:
+                        reply = MEMINFO + "VmHWM: 512 kB\n"
                     else:
                         reply = MEMINFO
                     return subprocess.CompletedProcess(cmd, 0, reply)
@@ -328,6 +349,7 @@ class SceneTests(unittest.TestCase):
                         self.assertEqual(result["vcpus"], 2)
                         self.assertEqual(result["host"]["shown"], 28)
                         self.assertEqual(result["steadyProcessMemory"]["RSS"], 456)
+                        self.assertEqual(result["processPeakRssMiB"], 0.5)
                         self.assertEqual(result["host"]["closed"]["footprintMiB"], 103.5)
                         self.assertEqual(result["guestMemory"][-1]["point"], "closed")
                 adb.shell.assert_called_once_with(f"am force-stop {scene.PACKAGE}", timeout=12)

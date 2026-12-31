@@ -12,7 +12,7 @@ public final class SceneActivity extends Activity implements SurfaceHolder.Callb
         System.loadLibrary("scene");
     }
 
-    private static native void render(Surface surface, boolean vulkan, String token);
+    private static native void render(Surface surface, boolean vulkan, String token, int windows);
     private static native void cancel();
     private boolean started;
 
@@ -32,17 +32,18 @@ public final class SceneActivity extends Activity implements SurfaceHolder.Callb
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
         String token = getIntent().getStringExtra("token");
         String api = getIntent().getStringExtra("api");
+        int windows = getIntent().getIntExtra("windows", 1);
         if (started) {
             return;
         }
-        if (token == null || !token.matches("[0-9a-f]{16}")
+        if (windows < 1 || windows > 60 || token == null || !token.matches("[0-9a-f]{16}")
                 || !("vulkan".equals(api) || "gles".equals(api))) {
             finish();
             return;
         }
         started = true;
         Surface surface = holder.getSurface();
-        new Thread(() -> render(surface, "vulkan".equals(api), token), "scene").start();
+        new Thread(() -> render(surface, "vulkan".equals(api), token, windows), "scene").start();
     }
 
     @Override

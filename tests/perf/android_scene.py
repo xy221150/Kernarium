@@ -164,11 +164,35 @@ def guest_memory(text: str) -> dict:
         raise SceneError("bad guest memory reading")
     if not memory["MemTotal"]:
         raise SceneError("zero guest RAM")
-    return {
+    result = {
         "unit": "kB",
         **memory,
         "usedMiB": (memory["MemTotal"] - memory["MemAvailable"]) / 1024,
     }
+    # Some builds restrict the shell's access to process or zram statistics.
+    # Keep unavailable readings distinct from an idle device.
+    for name in ("SwapTotal", "SwapFree", "VmHWM", "VmRSS", "VmSwap"):
+        matches = re.findall(rf"^{name}:[ \t]+(\d+) kB[ \t]*$", text, re.MULTILINE)
+        if len(matches) > 1:
+            raise SceneError("duplicate memory counter")
+        if matches:
+            result[name] = int(matches[0])
+    if "SwapTotal" in result and "SwapFree" in result:
+        if result["SwapFree"] > result["SwapTotal"]:
+            raise SceneError("bad guest swap reading")
+        result["swapUsedMiB"] = (result["SwapTotal"] - result["SwapFree"]) / 1024
+    zram = re.findall(
+        r"^[ \t]*ZRAM:[ \t]+(\d+(?:,\d{3})*)K physical used for[ \t]+(\d+(?:,\d{3})*)K in swap\b",
+        text,
+        re.MULTILINE,
+    )
+    if len(zram) > 1:
+        raise SceneError("duplicate zram reading")
+    if zram:
+        physical, swapped = (int(value.replace(",", "")) for value in zram[0])
+        result["zramPhysicalKiB"] = physical
+        result["zramSwapKiB"] = swapped
+    return result
 
 
 def process_memory(text: str) -> dict:
@@ -372,8 +396,15 @@ def measure(
     result = {"workload": f"scene-{api}", "vcpus": cpus, "apkSha256": digest}
     memory = []
 
-    def sample(point: str) -> None:
-        reading = guest_memory(command("shell", "cat /proc/meminfo"))
+    def sample(point: str, process: str | None = None) -> None:
+        query = "cat /proc/meminfo || exit 1"
+        # A full system summary is slow and can disturb the frame distribution.
+        # Use it only outside rendering. Android restricts direct zram reads.
+        if point in ("before", "closed"):
+            query += "; dumpsys meminfo -s | grep ZRAM || true"
+        if process:
+            query += f"; cat /proc/{process}/status 2>/dev/null || true"
+        reading = guest_memory(command("shell", query))
         if memory and reading["MemTotal"] != memory[0]["MemTotal"]:
             raise SceneError("guest RAM changed during scene")
         memory.append({"point": point, **reading})
@@ -456,7 +487,7 @@ def measure(
                         # Keep only a host window followed by an active Android poll.
                         transcript = current
                 if time.monotonic() >= next_sample:
-                    sample("steady")
+                    sample("steady", pid)
                     next_sample = time.monotonic() + 5
             time.sleep(min(1, max(0, cutoff - time.monotonic())))
         else:
@@ -477,7 +508,7 @@ def measure(
             check=True,
         ).stdout
         result["display"] = check_image(raw, result["lastTexture"])
-        sample("finished")
+        sample("finished", pid)
         records()
     finally:
         stopped = adb.shell(f"am force-stop {PACKAGE}", timeout=12)
@@ -506,5 +537,8 @@ def measure(
     result["closedAfterSeconds"] = round(time.monotonic() - closed, 3)
     records()
     result["guestMemory"] = memory
+    peaks = [m["VmHWM"] for m in memory if "VmHWM" in m]
+    if peaks:
+        result["processPeakRssMiB"] = max(peaks) / 1024
     result["maxSampledGuestUsedMiB"] = max(m["usedMiB"] for m in memory)
     return result

@@ -87,12 +87,21 @@ endforeach()
 
 add_custom_target(performance-probe-binaries DEPENDS ${_uml_performance_probe_outputs})
 
-# The Android SDK and NDK are only needed when explicitly building this probe.
+# Serialize the probes so they can share the same local test key on first use.
 add_custom_target(
     android-game-scene
     COMMAND
         ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/build_android_scene.py --out
         ${CMAKE_CURRENT_BINARY_DIR}/scene
+    USES_TERMINAL
+    VERBATIM
+)
+add_custom_target(
+    android-game-scene-large
+    COMMAND
+        ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/build_android_scene.py --out
+        ${CMAKE_CURRENT_BINARY_DIR}/scene --large-texture
+    USES_TERMINAL
     VERBATIM
 )
 

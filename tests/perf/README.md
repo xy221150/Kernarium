@@ -118,8 +118,10 @@ one the [device route](../../docs/testing.md) reaches.
 
 - **Android game scene.** The manual `android-game-scene` target in
   `macos-tooling` builds the [arm64 probe](../integration/android/scene/)
-  with the local Android SDK and NDK. The probe has a local test key and
-  stays outside the Android release. Run one API per boot with
+  with the local Android SDK and NDK. The companion `android-game-scene-large`
+  target builds `AndariumSceneLarge.apk` with a 16 MiB texture and the same
+  reference pixels. The probes share a local test key and
+  stay outside the Android release. Run one API per boot with
   [`run_ios_device_android.py`](run_ios_device_android.py) using
   `--scene vulkan` or `--scene gles` and `--scene-apk` in a named test guest.
   Both draw the same moving scene, replace the texture periodically and
@@ -131,8 +133,14 @@ one the [device route](../../docs/testing.md) reaches.
   Each physical display interval belongs to the window of its second frame
   and is classified to the nearest nanosecond. Missing records within the
   window or incomplete interval counts invalidate the measurement.
-  It samples the scene process once during rendering, guest memory immediately
-  after stopping it, and host and guest memory after a minute of recovery.
+  Process samples include a steady PSS reading and the resident high-water
+  mark where accessible. Guest samples include swap use, with the system's
+  ZRAM summary before launch and after a minute of recovery. A separate
+  sample captures guest memory immediately after stopping the scene.
+  For sustained manual runs, the activity's optional `windows` integer
+  extra repeats the measurement on one renderer. Each window has its own
+  warmup, frame sequence and zero-based suffix on the run token. The device
+  runner uses a single window and checks its final frame.
   A console fault or a JIT fallback invalidates the run. Release qualification
   still needs a pinned APK, paired runs and the judge's session records.
 - **RGB32 texel buffers.** `uml-kosmickrisp-rgb32-texel-bench` (manual target,

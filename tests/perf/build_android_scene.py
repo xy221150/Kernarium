@@ -37,7 +37,7 @@ def shaders(work: Path, tools: Path) -> None:
             header.write(f'constexpr char {stage}_gl[] = R"gl(#version 300 es\n{source})gl";\n')
 
 
-def build(out: Path, sdk: Path, ndk: Path, work: Path) -> None:
+def build(out: Path, sdk: Path, ndk: Path, work: Path, large_texture: bool) -> None:
     host = {"Darwin": "darwin-x86_64", "Linux": "linux-x86_64"}[platform.system()]
     tools = sdk / "build-tools/35.0.0"
     jar = sdk / "platforms/android-35/android.jar"
@@ -47,6 +47,7 @@ def build(out: Path, sdk: Path, ndk: Path, work: Path) -> None:
     run(
         compiler,
         "-std=c++20",
+        *(["-DANDARIUM_SCENE_LARGE_TEXTURE"] if large_texture else []),
         "-O2",
         "-Wall",
         "-Wextra",
@@ -111,7 +112,7 @@ def build(out: Path, sdk: Path, ndk: Path, work: Path) -> None:
             "-validity",
             "3650",
         )
-    signed = work / "AndariumScene.apk"
+    signed = work / ("AndariumSceneLarge.apk" if large_texture else "AndariumScene.apk")
     run(
         tools / "apksigner",
         "sign",
@@ -131,6 +132,7 @@ def build(out: Path, sdk: Path, ndk: Path, work: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--large-texture", action="store_true", help="upload 16 MiB per update")
     parser.add_argument("--sdk", type=Path, default=os.environ.get("ANDROID_HOME"))
     parser.add_argument("--ndk", type=Path, default=os.environ.get("ANDROID_NDK_HOME"))
     args = parser.parse_args()
@@ -138,7 +140,13 @@ def main() -> None:
         parser.error("supply ANDROID_HOME or --sdk")
     args.out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.out) as folder:
-        build(args.out, args.sdk, args.ndk or args.sdk / "ndk/28.2.13676358", Path(folder))
+        build(
+            args.out,
+            args.sdk,
+            args.ndk or args.sdk / "ndk/28.2.13676358",
+            Path(folder),
+            args.large_texture,
+        )
 
 
 if __name__ == "__main__":
